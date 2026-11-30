@@ -119,6 +119,14 @@
       .replace('{cpu}', String(lastPerf.cpu))
       .replace('{used}', toGB(lastPerf.memUsed))
       .replace('{total}', toGB(lastPerf.memTotal));
+    const disk = lastPerf.disk || {};
+    for (const [key, d] of [['perf.diskWsl', disk.wsl], ['perf.diskWin', disk.win]]) {
+      if (!d) continue;
+      // The label (a distro name) goes in last and as a function, so nothing in it is read as
+      // a placeholder or a replacement pattern.
+      perfStats.title += '\n' + t(key).replace('{used}', d.usedGB).replace('{total}', d.totalGB)
+        .replace('{pct}', String(d.pct)).replace('{label}', () => d.label);
+    }
     document.getElementById('perfMemSeg').title = `${perfStats.title}\n${t('perf.memClickHint')}`;
   }
   // Clicking the MEM meter offers to free the WSL VM's page cache (#125; main confirms first).
@@ -127,8 +135,21 @@
   perfMemSeg.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); window.api.freeWslMemory(); }
   });
+  // Disk meters: the bar is the usage share, the text "used/max" in GB. A side main could not
+  // read arrives as null and hides; the DISK label hides with both.
+  function setDiskMeter(prefix, d) {
+    document.getElementById(prefix).classList.toggle('hidden', !d);
+    if (!d) return;
+    const textEl = document.getElementById(`${prefix}Text`);
+    setPerfMeter(document.getElementById(`${prefix}Fill`), textEl, d.pct);
+    textEl.textContent = `${d.usedGB}/${d.totalGB}G`;
+  }
   window.api.onPerfStats((p) => {
     if (!p || typeof p.cpu !== 'number') return;
+    const disk = p.disk || {};
+    setDiskMeter('perfDiskWsl', disk.wsl);
+    setDiskMeter('perfDiskWin', disk.win);
+    document.getElementById('perfDiskSeg').classList.toggle('hidden', !disk.wsl && !disk.win);
     lastPerf = p;
     setPerfMeter(perfCpuFill, perfCpuText, p.cpu);
     setPerfMeter(perfMemFill, perfMemText, p.memPct);
