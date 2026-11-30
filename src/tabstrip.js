@@ -107,10 +107,10 @@
   const perfMemText = document.getElementById('perfMemText');
   const toGB = (bytes) => (bytes / (1024 * 1024 * 1024)).toFixed(1);
   let lastPerf = null;
-  function setPerfMeter(fill, textEl, pct) {
+  function setPerfMeter(fill, textEl, pct, colorPct = pct) {
     fill.style.width = `${pct}%`;
-    fill.classList.toggle('warn', pct >= 70 && pct < 90);
-    fill.classList.toggle('crit', pct >= 90);
+    fill.classList.toggle('warn', colorPct >= 70 && colorPct < 90);
+    fill.classList.toggle('crit', colorPct >= 90);
     textEl.textContent = `${pct}%`;
   }
   function refreshPerfTitle() {
@@ -123,9 +123,10 @@
     for (const [key, d] of [['perf.diskWsl', disk.wsl], ['perf.diskWin', disk.win]]) {
       if (!d) continue;
       // The label (a distro name) goes in last and as a function, so nothing in it is read as
-      // a placeholder or a replacement pattern.
-      perfStats.title += '\n' + t(key).replace('{used}', d.usedGB).replace('{total}', d.totalGB)
-        .replace('{pct}', String(d.pct)).replace('{label}', () => d.label);
+      // a placeholder or a replacement pattern. A WSL entry with maxGB is measured against the
+      // distro's VHDX file: total is the image's current size, max what it can grow to.
+      perfStats.title += '\n' + t(d.maxGB ? 'perf.diskWslImage' : key).replace('{used}', d.usedGB).replace('{total}', d.totalGB)
+        .replace('{max}', d.maxGB || '').replace('{pct}', String(d.pct)).replace('{label}', () => d.label);
     }
     document.getElementById('perfMemSeg').title = `${perfStats.title}\n${t('perf.memClickHint')}`;
   }
@@ -135,13 +136,15 @@
   perfMemSeg.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); window.api.freeWslMemory(); }
   });
-  // Disk meters: the bar is the usage share, the text "used/max" in GB. A side main could not
-  // read arrives as null and hides; the DISK label hides with both.
+  // Disk meters: the bar is the usage share, the text "used/total" in GB — for WSL, total is the
+  // current size of the VHDX file, so the bar shows how close the image is to growing again, and
+  // the warning colors follow fullPct (how full the virtual disk really is) instead. A side main
+  // could not read arrives as null and hides; the DISK label hides with both.
   function setDiskMeter(prefix, d) {
     document.getElementById(prefix).classList.toggle('hidden', !d);
     if (!d) return;
     const textEl = document.getElementById(`${prefix}Text`);
-    setPerfMeter(document.getElementById(`${prefix}Fill`), textEl, d.pct);
+    setPerfMeter(document.getElementById(`${prefix}Fill`), textEl, d.pct, typeof d.fullPct === 'number' ? d.fullPct : d.pct);
     textEl.textContent = `${d.usedGB}/${d.totalGB}G`;
   }
   window.api.onPerfStats((p) => {

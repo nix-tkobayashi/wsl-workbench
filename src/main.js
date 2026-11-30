@@ -769,8 +769,8 @@ function samplePerf() {
     if (!win.isDestroyed()) win.webContents.send('perf:stats', { ...lastPerfPayload, disk: diskFor(win) });
   }
 }
-// --- Disk meters: the Windows system drive and the WSL distro's root filesystem (used / maximum),
-// riding on the same perf:stats push. Disk usage moves slowly and the WSL side costs wsl.exe
+// --- Disk meters: the Windows system drive (used / size) and the WSL distro's root filesystem
+// (used / current size of its VHDX file, which grows on demand), riding on the same perf:stats push. Disk usage moves slowly and the WSL side costs wsl.exe
 // spawns, so it is sampled every 30s on its own timer; a side that cannot be read is sent as null
 // and its meter hides. Each window shows the distro of its own active workspace (a remote
 // workspace has no local disk: the distro its ssh runs in). Only distros that are already running
@@ -781,7 +781,33 @@ let lastWinDisk = null;
 let lastWslDisks = new Map(); // distro -> entry
 let diskSampling = false;
 function diskEntry(usage, label) {
-  return usage ? { pct: usage.pct, usedGB: diskStats.formatDiskGB(usage.used), totalGB: diskStats.formatDiskGB(usage.total), label } : null;
+  if (!usage) return null;
+  const entry = { pct: usage.pct, usedGB: diskStats.formatDiskGB(usage.used), totalGB: diskStats.formatDiskGB(usage.total), label };
+  if (usage.max > 0) { // WSL measured against its VHDX: colors follow the real capacity
+    entry.maxGB = diskStats.formatDiskGB(usage.max);
+    entry.fullPct = usage.fullPct;
+  }
+  return entry;
+}
+// Current size of a distro's VHDX file, or null (WSL1, unreadable registry, missing file). The
+// registry answer is kept for 5 minutes, misses included (a WSL1 distro must not cost a
+// PowerShell spawn per sample); a distro registered, moved or re-imported shows up after that.
+const VHDX_PATHS_TTL_MS = 5 * 60 * 1000;
+let vhdxPaths = null; // lower-cased distro name -> path
+let vhdxPathsAt = 0;
+function runPowerShellQuick(args) {
+  return new Promise((resolve) => {
+    require('child_process').execFile('powershell.exe', args, { timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024, encoding: 'utf8' },
+      (error, stdout) => resolve(error ? null : stdout));
+  });
+}
+async function vhdxSize(distro) {
+  if (!vhdxPaths || Date.now() - vhdxPathsAt >= VHDX_PATHS_TTL_MS) {
+    vhdxPaths = diskStats.parseLxssDistros(await runPowerShellQuick(diskStats.LXSS_ARGS));
+    vhdxPathsAt = Date.now();
+  }
+  const file = vhdxPaths.get(String(distro).toLowerCase());
+  return file ? fs.promises.stat(file).then((st) => st.size, () => null) : null;
 }
 function diskDistroFor(win) {
   const ws = windowState.get(win.id);
@@ -811,7 +837,8 @@ async function sampleDisk() {
     const next = new Map();
     for (const distro of wanted) {
       if (!running.has(String(distro).toLowerCase())) continue;
-      const entry = diskEntry(diskStats.parseDfOutput(String(await runWslQuick(diskStats.dfArgs(distro)) || '')), distro);
+      const df = diskStats.parseDfOutput(String(await runWslQuick(diskStats.dfArgs(distro)) || ''));
+      const entry = diskEntry(df && diskStats.wslImageUsage(df, await vhdxSize(distro)), distro);
       if (entry) next.set(distro, entry);
     }
     lastWslDisks = next;
