@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { dfArgs, RUNNING_ARGS, parseRunningDistros, parseDfOutput, statfsUsage, formatDiskGB } = require('../src/disk-stats');
+const { dfArgs, RUNNING_ARGS, LXSS_ARGS, parseRunningDistros, parseLxssDistros, parseDfOutput, wslImageUsage, statfsUsage, formatDiskGB } = require('../src/disk-stats');
 
 const GB = 1024 * 1024 * 1024;
 
@@ -71,4 +71,48 @@ test('formatDiskGB shows whole GB, with a decimal only below 10 GB', () => {
   assert.equal(formatDiskGB(9.25 * GB), '9.3');
   assert.equal(formatDiskGB(0), '0.0');
   assert.equal(formatDiskGB(undefined), '0.0');
+});
+
+test('parseLxssDistros maps WSL2 distro names (lower-cased) to their VHDX path', () => {
+  const json = JSON.stringify([
+    { DistributionName: 'Ubuntu', BasePath: 'C:\\Users\\山田\\AppData\\Local\\wsl\\{guid}', VhdFileName: 'disk.vhdx', Version: 2 },
+    { DistributionName: 'Old', BasePath: '\\\\?\\C:\\Packages\\Old\\LocalState\\', VhdFileName: null, Version: 2 },
+    { DistributionName: 'Legacy', BasePath: 'C:\\wsl1', VhdFileName: null, Version: 1 },
+    { DistributionName: null, BasePath: null, VhdFileName: null, Version: null },
+  ]);
+  assert.deepEqual([...parseLxssDistros('\uFEFF' + json + '\r\n')], [
+    ['ubuntu', 'C:\\Users\\山田\\AppData\\Local\\wsl\\{guid}\\disk.vhdx'],
+    ['old', '\\\\?\\C:\\Packages\\Old\\LocalState\\ext4.vhdx'],
+  ]);
+});
+
+test('parseLxssDistros accepts a single object and rejects junk', () => {
+  assert.deepEqual([...parseLxssDistros('{"DistributionName":"Debian","BasePath":"D:\\\\wsl","Version":2}')], [['debian', 'D:\\wsl\\ext4.vhdx']]);
+  assert.equal(parseLxssDistros('').size, 0);
+  assert.equal(parseLxssDistros(null).size, 0);
+  assert.equal(parseLxssDistros('not json').size, 0);
+  assert.equal(parseLxssDistros('[]').size, 0);
+  assert.equal(parseLxssDistros('null').size, 0);
+});
+
+test('LXSS_ARGS only reads the registry, as UTF-8', () => {
+  assert.match(LXSS_ARGS[LXSS_ARGS.length - 1], /OutputEncoding=\[Text\.Encoding\]::UTF8/);
+  assert.match(LXSS_ARGS[LXSS_ARGS.length - 1], /HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss/);
+});
+
+test('wslImageUsage measures used against the image size and keeps the ceiling', () => {
+  const df = { used: 77 * GB, total: 1007 * GB, pct: 9 };
+  assert.deepEqual(wslImageUsage(df, 98 * GB), { used: 77 * GB, total: 98 * GB, pct: 79, fullPct: 9, max: 1007 * GB });
+});
+
+test('wslImageUsage reports used and image as measured, clamping only the percentage', () => {
+  assert.deepEqual(wslImageUsage({ used: 50 * GB, total: 1000 * GB, pct: 6 }, 40 * GB), { used: 50 * GB, total: 40 * GB, pct: 100, fullPct: 6, max: 1000 * GB });
+  assert.deepEqual(wslImageUsage({ used: 950 * GB, total: 1000 * GB, pct: 100 }, 1010 * GB), { used: 950 * GB, total: 1010 * GB, pct: 94, fullPct: 100, max: 1000 * GB });
+  assert.equal(wslImageUsage({ used: 950 * GB, total: 1000 * GB, pct: 100 }, 990 * GB).pct, 96); // not df's 100
+});
+
+test('wslImageUsage falls back to df alone without an image size', () => {
+  const df = { used: 10 * GB, total: 100 * GB, pct: 11 };
+  for (const size of [null, undefined, 0, NaN]) assert.deepEqual(wslImageUsage(df, size), { ...df, fullPct: 11 });
+  assert.equal(wslImageUsage(null, 98 * GB), null);
 });

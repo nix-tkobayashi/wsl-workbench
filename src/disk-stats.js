@@ -1,7 +1,9 @@
 // Disk usage for the toolbar meters, next to CPU / MEM (#69): the Windows system drive and the WSL
-// distro's root filesystem (the ext4 inside its VHDX, so "total" is the virtual disk's maximum
-// size). The sampling lives in the main process (fs.statfs / `wsl.exe … df`); these pure helpers
-// keep the parsing and math unit-testable.
+// distro's root filesystem. For WSL the meter's maximum is the current size of the distro's VHDX
+// file on the Windows side, not the ext4 size df reports: the VHDX grows on demand up to that
+// (usually 1 TB) ceiling, so used / image shows how much room is left before the image has to
+// grow again. The sampling lives in the main process (fs.statfs / fs.stat / `wsl.exe … df`);
+// these pure helpers keep the parsing and math unit-testable.
 
 // POSIX output format in 1K blocks: the one form GNU and BusyBox df (Alpine) both print the same way.
 function dfArgs(distro) {
@@ -43,6 +45,46 @@ function parseDfOutput(stdout) {
   return { used: Math.min(used, size), total: size, pct: Math.min(100, Number(m[3])) };
 }
 
+// Where each WSL2 distro keeps its VHDX: the Lxss registry key, read through PowerShell as UTF-8
+// JSON (reg.exe prints in the OEM code page, which mangles a non-ASCII profile path).
+const LXSS_ARGS = ['-NoProfile', '-NonInteractive', '-Command',
+  "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ConvertTo-Json -Compress @(Get-ChildItem 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss' -ErrorAction SilentlyContinue | Get-ItemProperty | Select-Object DistributionName,BasePath,VhdFileName,Version)"];
+
+// That JSON → Map of lower-cased distro name → VHDX path. WSL1 distros have no VHDX and are left
+// out; VhdFileName is absent on older WSL builds, where the file is always ext4.vhdx.
+function parseLxssDistros(stdout) {
+  const map = new Map();
+  let rows;
+  try {
+    rows = JSON.parse(String(stdout || '').replace(/^\uFEFF/, '').trim());
+  } catch {
+    return map;
+  }
+  for (const row of Array.isArray(rows) ? rows : [rows]) {
+    if (!row || typeof row.DistributionName !== 'string' || typeof row.BasePath !== 'string') continue;
+    if (!row.DistributionName || !row.BasePath || Number(row.Version) !== 2) continue;
+    const file = typeof row.VhdFileName === 'string' && row.VhdFileName ? row.VhdFileName : 'ext4.vhdx';
+    map.set(row.DistributionName.toLowerCase(), `${row.BasePath.replace(/[\\/]+$/, '')}\\${file}`);
+  }
+  return map;
+}
+
+// df's answer measured against the VHDX's current file size. `total` becomes the image size and
+// `max` the filesystem size; `pct` is used / image (the bar), `fullPct` df's own
+// capacity (how full the disk really is — what the warning colors follow, since an image that
+// only ever grew sits near 100% of itself all the time). Without a usable image size df's answer
+// is returned as is, with no `max`.
+function wslImageUsage(df, imageBytes) {
+  if (!df) return null;
+  const image = Number(imageBytes);
+  if (!(image > 0)) return { ...df, fullPct: df.pct };
+  // Both numbers are shown as measured: df can briefly count more than the file holds (writes not
+  // yet flushed to the image), which reads as a full bar. `max` is the size of the filesystem
+  // inside the image — what the distro can ever hold, however far the file grows.
+  const pct = Math.max(0, Math.min(100, Math.round((df.used / image) * 100)));
+  return { used: df.used, total: image, pct, fullPct: df.pct, max: df.total };
+}
+
 // fs.statfs() result → { used, total, pct } (null for an unusable answer). Free space is bavail —
 // what the user can actually write — so quota'd volumes report what matters.
 function statfsUsage(stats) {
@@ -60,4 +102,4 @@ function formatDiskGB(bytes) {
   return gb < 10 ? gb.toFixed(1) : String(Math.round(gb));
 }
 
-module.exports = { dfArgs, RUNNING_ARGS, parseRunningDistros, parseDfOutput, statfsUsage, formatDiskGB };
+module.exports = { dfArgs, RUNNING_ARGS, LXSS_ARGS, parseRunningDistros, parseLxssDistros, parseDfOutput, wslImageUsage, statfsUsage, formatDiskGB };

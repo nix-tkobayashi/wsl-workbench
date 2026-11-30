@@ -19,9 +19,12 @@ Lightweight Windows Electron app for working in WSL:
 - Tree auto-refreshes (files created in the terminal appear without a manual refresh)
 - CPU / memory meters at the right of the title bar show the host PC's live usage (updated every
   2 seconds; hover for absolute memory numbers)
-- Disk meters next to them show used / maximum GB for the WSL distro's root filesystem (the active
-  workspace's distro; the maximum is its virtual disk size) and for the Windows system drive
-  (updated every 30 seconds)
+- Disk meters next to them show used / total GB for the WSL distro's root filesystem (the active
+  workspace's distro) and for the Windows system drive (updated every 30 seconds). The WSL total
+  is the current size of the distro's VHDX file rather than the virtual disk's ceiling (usually
+  1 TB): the image grows on demand, so the bar is a guide to how much room is left before it grows
+  again (approximate — a write to a block the image has not allocated yet grows it earlier).
+  Hover for the ceiling; the warning colors follow how full the virtual disk really is
 - **Free WSL Memory** (View menu, or click the MEM meter; v0.42.0): WSL2 keeps the Linux page cache
   instead of returning it to Windows, so `VmmemWSL` grows toward its cap. After a confirmation this
   runs `sync`, `drop_caches` and `compact_memory` as root (`wsl.exe -u root`) and shows how much
