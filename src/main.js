@@ -766,7 +766,59 @@ function samplePerf() {
   const memUsed = memTotal - os.freemem();
   lastPerfPayload = { cpu, memUsed, memTotal, memPct: memPercent(memUsed, memTotal) };
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send('perf:stats', lastPerfPayload);
+    if (!win.isDestroyed()) win.webContents.send('perf:stats', { ...lastPerfPayload, disk: diskFor(win) });
+  }
+}
+// --- Disk meters: the Windows system drive and the WSL distro's root filesystem (used / maximum),
+// riding on the same perf:stats push. Disk usage moves slowly and the WSL side costs wsl.exe
+// spawns, so it is sampled every 30s on its own timer; a side that cannot be read is sent as null
+// and its meter hides. Each window shows the distro of its own active workspace (a remote
+// workspace has no local disk: the distro its ssh runs in). Only distros that are already running
+// are asked, so the meter never restarts one the user stopped.
+const DISK_INTERVAL_MS = 30000;
+const diskStats = require('./disk-stats');
+let lastWinDisk = null;
+let lastWslDisks = new Map(); // distro -> entry
+let diskSampling = false;
+function diskEntry(usage, label) {
+  return usage ? { pct: usage.pct, usedGB: diskStats.formatDiskGB(usage.used), totalGB: diskStats.formatDiskGB(usage.total), label } : null;
+}
+function diskDistroFor(win) {
+  const ws = windowState.get(win.id);
+  const state = ws ? viewState.get(ws.activeId) : null;
+  const wsDistro = (state && state.workspace && state.workspace.distro) || DEFAULT_DISTRO;
+  return isRemoteDistro(wsDistro) ? remoteSshDistro() : wsDistro;
+}
+function diskFor(win) {
+  const wsl = lastWslDisks.get(diskDistroFor(win)) || null;
+  return lastWinDisk || wsl ? { win: lastWinDisk, wsl } : null;
+}
+function runWslQuick(args) { // stdout as a Buffer: `wsl.exe --list` is UTF-16LE, df is UTF-8
+  return new Promise((resolve) => {
+    require('child_process').execFile('wsl.exe', args, { timeout: 15000, windowsHide: true, maxBuffer: 64 * 1024, encoding: 'buffer' },
+      (error, stdout) => resolve(error ? null : stdout));
+  });
+}
+async function sampleDisk() {
+  if (diskSampling) return; // a slow wsl.exe must not pile up
+  diskSampling = true;
+  try {
+    const drive = process.env.SystemDrive || 'C:';
+    lastWinDisk = diskEntry(await fs.promises.statfs(`${drive}\\`).then(diskStats.statfsUsage, () => null), drive);
+    const wanted = new Set(BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).map(diskDistroFor));
+    // WSL resolves distro names case-insensitively, so compare them that way.
+    const running = new Set(diskStats.parseRunningDistros(await runWslQuick(diskStats.RUNNING_ARGS)).map((d) => d.toLowerCase()));
+    const next = new Map();
+    for (const distro of wanted) {
+      if (!running.has(String(distro).toLowerCase())) continue;
+      const entry = diskEntry(diskStats.parseDfOutput(String(await runWslQuick(diskStats.dfArgs(distro)) || '')), distro);
+      if (entry) next.set(distro, entry);
+    }
+    lastWslDisks = next;
+  } catch (err) {
+    console.warn('disk sample failed', err);
+  } finally {
+    diskSampling = false;
   }
 }
 // Windows taskbar identity: the same AppUserModelID electron-builder stamps on the installer's
@@ -776,6 +828,8 @@ app.setAppUserModelId('com.wslworkbench.app');
 app.whenReady().then(() => {
   lastCpuTotals = cpuTotals(os.cpus()); // baseline, so the first pushed sample is a real delta
   setInterval(samplePerf, PERF_INTERVAL_MS);
+  sampleDisk();
+  setInterval(sampleDisk, DISK_INTERVAL_MS);
 });
 
 // --- Free WSL memory (#125): drop the WSL VM's page cache so VmmemWSL shrinks, without stopping
@@ -1367,7 +1421,7 @@ ipcMain.on('tabs:ready', (event) => {
   if (!win) return;
   pushTabsState(win);
   sendMaximized(win);
-  if (lastPerfPayload) win.webContents.send('perf:stats', lastPerfPayload); // no 2s blank on a new window
+  if (lastPerfPayload) win.webContents.send('perf:stats', { ...lastPerfPayload, disk: diskFor(win) }); // no 2s blank on a new window
 });
 ipcMain.on('tabs:activate', (event, { id } = {}) => {
   const win = BrowserWindow.fromWebContents(event.sender);

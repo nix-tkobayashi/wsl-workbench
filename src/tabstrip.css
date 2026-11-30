@@ -27,6 +27,12 @@ body { margin:0; overflow:hidden; background:var(--bg); color:var(--text); font-
 .perf-stats { -webkit-app-region: no-drag; display:flex; align-items:center; gap:10px; flex:none; margin-right:8px; color:var(--muted); font-size:11px; cursor:default; }
 .perf-stats.hidden { display:none; }
 .perf-seg { display:flex; align-items:center; gap:4px; }
+.perf-seg.hidden { display:none; }
+/* Disk meters: a DISK label, then one narrower meter per side with its used/max GB. */
+#perfDiskSeg { gap:6px; }
+.perf-sub { font-size:10px; opacity:.8; }
+#perfDiskSeg .perf-track { width:36px; }
+.perf-text.perf-disk-text { min-width:0; white-space:nowrap; }
 .perf-clickable { cursor:pointer; border-radius:3px; }
 .perf-clickable:hover { color:var(--text); }
 .perf-name { font-weight:600; letter-spacing:.02em; }
