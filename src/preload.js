@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('api', {
   // Task panels (issue #127): only secret key names and settings cross; main reads the token.
   tasksGetConfig: () => ipcRenderer.invoke('tasks:getConfig'),
   tasksSetConfig: (args) => ipcRenderer.invoke('tasks:setConfig', args),
+  tasksUnread: (count) => ipcRenderer.send('tasks:unread', { count }),
   tasksList: (panel, workspace, fresh = false) => ipcRenderer.invoke('tasks:list', { panel, workspace, fresh: !!fresh }),
   tasksGithubOwners: (tokenKey, workspace) => ipcRenderer.invoke('tasks:githubOwners', { tokenKey, workspace }),
   tasksGithubRepos: (args) => ipcRenderer.invoke('tasks:githubRepos', args),

@@ -473,7 +473,9 @@ function pushTabsState(win) {
       ),
       // Hover tooltip: the untruncated identity of the tab (full workspace path; ellipsized
       // labels and same-named leaf directories are both disambiguated by it).
-      tooltip: landing || !state ? tr('tabs.newTab') : workspaceLabel(state.workspace)
+      tooltip: landing || !state ? tr('tabs.newTab') : workspaceLabel(state.workspace),
+      // New or updated tasks in the view's task panels (tasks:unread); none on the landing screen.
+      unread: landing || !state ? 0 : state.taskUnread || 0
     };
   });
   const active = tabs.find((tab) => tab.id === ws.activeId);
@@ -2381,6 +2383,74 @@ function taskToken(ws, tokenKey) {
 const taskResult = (promise) => promise.then((data) => ({ ok: true, ...data }),
   (err) => ({ ok: false, error: (err && err.code) || 'network' }));
 
+// The lists the panels show, as files an agent in the terminal can read (src/task-export.js).
+// Best-effort and never awaited by a panel: a failure only leaves the previous file. A local distro
+// that isn't running is left alone by a write (wsl.exe would start it, every 5 minutes), and one
+// workspace's writes and removals run one at a time, in the order asked.
+const taskExport = require('./task-export');
+const taskExportQueues = new Map(); // workspace id -> tail of its operation chain
+const taskConfigGen = new Map();    // `${workspace id}/${panel id}` -> count of that panel's settings changes this session
+let taskFetchSeq = 0;               // order in which the fetches were started
+const taskExported = new Map();     // `${workspace id}/${file}` -> seq of the fetch last written
+function queueTaskExport(ws, argsFor, { onlyRunning = true } = {}) {
+  if (!ws || isRemoteDistro(ws.distro) || secretsClosing) return;
+  const id = secretsLib.workspaceId(ws);
+  const run = async () => {
+    // At quit only the removals still queued run (the quit waits for them): a write can wait
+    // for the next start, a removal skipped would leave its file there for good.
+    if (onlyRunning && secretsClosing) return;
+    if (onlyRunning) {
+      const running = diskStats.parseRunningDistros(await runWslQuick(diskStats.RUNNING_ARGS)).map((d) => d.toLowerCase());
+      if (!running.includes(String(ws.distro).toLowerCase())) return;
+    }
+    const made = argsFor();
+    if (!made) return;
+    const { args, input = '', onWritten = null } = made;
+    const res = await runWsl(args, input);
+    if (res.code === 0 && onWritten) onWritten();
+  };
+  const tail = (taskExportQueues.get(id) || Promise.resolve()).then(run).catch(() => {});
+  taskExportQueues.set(id, tail);
+  tail.then(() => { if (taskExportQueues.get(id) === tail) taskExportQueues.delete(id); });
+}
+// `started`: { gen, seq } taken when the fetch began. A list is written only for the settings it
+// was fetched with (a change since — even to the same values again — means the renderer dropped
+// it), and never over the list of a fetch started after it.
+function exportTaskList(ws, panel, data, started) {
+  const file = taskExport.exportFileName(panel.id);
+  if (!file) return;
+  const id = secretsLib.workspaceId(ws);
+  const current = () => (taskConfigGen.get(`${id}/${panel.id}`) || 0) === started.gen && !((taskExported.get(`${id}/${file}`) || 0) > started.seq);
+  if (!current()) return;
+  const input = taskExport.snapshot({ ws, panel, items: data.items, truncated: data.truncated });
+  queueTaskExport(ws, () => {
+    if (!current()) return null;
+    // Counted as written only once it is: after a failed write an older list may still land.
+    return { args: taskExport.writeArgs(ws.distro, secretsLib.workspaceSlug(ws), file), input, onWritten: () => taskExported.set(`${id}/${file}`, started.seq) };
+  });
+}
+// After a settings change: the file of a panel that is gone, or whose settings changed (its list
+// belongs to the old ones), must not stay behind as if current. `before`: the settings replaced.
+// This one starts a stopped distro: it follows a change the user just made, and a removal that
+// was skipped would leave the file there for good.
+function pruneTaskExports(ws, before, provider) {
+  const id = secretsLib.workspaceId(ws);
+  const old = new Map(taskView.panelList(before).map((p) => [p.id, JSON.stringify(p.cfg)]));
+  // The panels this change touched — gone, other settings, or of the provider just saved (saved
+  // again as they were, their lists are still loaded anew): a fetch of theirs still under way is
+  // not written. The other panels' fetches are.
+  const same = new Set(taskView.panelList(readTaskConfig(ws)).filter((p) => old.get(p.id) === JSON.stringify(p.cfg)).map((p) => p.id));
+  for (const p of taskView.panelList(before)) {
+    if (!same.has(p.id) || p.provider === provider) taskConfigGen.set(`${id}/${p.id}`, (taskConfigGen.get(`${id}/${p.id}`) || 0) + 1);
+  }
+  queueTaskExport(ws, () => {
+    const keep = taskView.panelList(readTaskConfig(ws))
+      .filter((p) => old.get(p.id) === JSON.stringify(p.cfg))
+      .map((p) => taskExport.exportFileName(p.id)).filter(Boolean);
+    return { args: taskExport.pruneArgs(ws.distro, secretsLib.workspaceSlug(ws), keep) };
+  }, { onlyRunning: false });
+}
+
 ipcMain.handle('tasks:getConfig', (event) => {
   const ws = secretsWorkspaceFor(event.sender);
   if (!ws) return { config: tasksLib.normalizeConfig(null), secretKeys: [] };
@@ -2424,7 +2494,19 @@ ipcMain.handle('tasks:setConfig', async (event, { provider, value = null, worksp
   if (res.config.slack) entry.slack = res.config.slack;
   if (Object.keys(entry).length) all[tasksSettingsKey(ws)] = entry; else delete all[tasksSettingsKey(ws)];
   if (!writeSettings({ tasks: all })) return { ok: false, error: 'save-failed' };
+  pruneTaskExports(ws, before, provider);
   return { ok: true, config: readTaskConfig(ws) };
+});
+
+// A view's count of new or updated tasks, shown on its tab.
+ipcMain.on('tasks:unread', (event, { count } = {}) => {
+  const state = viewState.get(event.sender.id);
+  if (!state) return;
+  const n = Number.isFinite(count) ? Math.max(0, Math.min(9999, Math.floor(count))) : 0;
+  if ((state.taskUnread || 0) === n) return;
+  state.taskUnread = n;
+  const win = state.winId != null ? BrowserWindow.fromId(state.winId) : null;
+  if (win) pushTabsState(win);
 });
 
 // `panel`: a panel id of task-view's panelList ('github', 'gitlab', 'backlog:<space>.<domain>', 'slack').
@@ -2434,12 +2516,15 @@ ipcMain.handle('tasks:list', (event, { panel, workspace = null, fresh = false } 
   const found = taskView.panelList(readTaskConfig(ws)).find((p) => p.id === panel);
   if (!found) return { ok: false, error: 'not-configured' };
   const { provider, cfg } = found;
+  const started = { gen: taskConfigGen.get(`${secretsLib.workspaceId(ws)}/${panel}`) || 0, seq: ++taskFetchSeq };
   return taskResult((async () => {
     const token = taskToken(ws, cfg.tokenKey);
-    if (provider === 'github') return tasksLib.fetchGithubTasks({ token, repos: cfg.repos });
-    if (provider === 'gitlab') return tasksLib.fetchGitlabTasks({ token, host: cfg.host });
-    if (provider === 'slack') return slackTasksLib.fetchSlackTasks({ secret: token, channels: cfg.channels, fresh: fresh === true });
-    return tasksLib.fetchBacklogTasks({ apiKey: token, space: cfg.space, domain: cfg.domain, projects: cfg.projects, fresh: fresh === true });
+    const data = await (provider === 'github' ? tasksLib.fetchGithubTasks({ token, repos: cfg.repos })
+      : provider === 'gitlab' ? tasksLib.fetchGitlabTasks({ token, host: cfg.host })
+        : provider === 'slack' ? slackTasksLib.fetchSlackTasks({ secret: token, channels: cfg.channels, fresh: fresh === true })
+          : tasksLib.fetchBacklogTasks({ apiKey: token, space: cfg.space, domain: cfg.domain, projects: cfg.projects, fresh: fresh === true }));
+    exportTaskList(ws, found, data, started);
+    return data;
   })());
 });
 
@@ -2543,10 +2628,12 @@ app.on('will-quit', (event) => {
   // leave a plaintext copy behind after exit: hold the quit until they settle, then quit again
   // (this handler re-runs with nothing pending and cleans up below).
   secretsClosing = true;
-  if (pendingSecretWrites.size) {
-    // Each write settles within runWsl's own timeout, so this wait is bounded.
+  if (pendingSecretWrites.size || taskExportQueues.size) {
+    // Each write settles within runWsl's own timeout, so this wait is bounded. The same goes for
+    // the task list files (queueTaskExport): what is under way ends, a queued removal runs, and
+    // the writes behind it are skipped.
     event.preventDefault();
-    Promise.allSettled([...pendingSecretWrites]).then(() => app.quit());
+    Promise.allSettled([...pendingSecretWrites, ...taskExportQueues.values()]).then(() => app.quit());
     return;
   }
   // Copies on ssh hosts go through their agents, which must still be connected: clean them first,

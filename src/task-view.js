@@ -142,7 +142,44 @@
     return out;
   }
 
-  const taskView = { BACKLOG_PROJECTS_MAX, filterProjects, SLACK_CHANNELS_MAX, filterChannels, BACKLOG_SPACES_MAX, backlogPanelId, panelList, REPOS_MAX, PANEL_MIN, EDITOR_MIN, PANEL_DEFAULT, clampPanelWidth, fitPanelWidths, filterRepos, isOverdue, timeLabel, terminalUrl };
+  // --- New and updated tasks. A panel remembers, per task id, the `updated` stamp the user last
+  // saw (`seen`: { id: stamp }); a task is unread when it isn't there (it is new on the list) or
+  // its stamp differs (something happened to it). Tasks without a stamp (Slack to-dos) can only
+  // be new. ---
+  const taskStamp = (item) => (item && typeof item.updated === 'string' ? item.updated : '');
+  const isSeenMap = (seen) => !!seen && typeof seen === 'object' && !Array.isArray(seen);
+
+  // Ids of the unread tasks of a list. No record yet (`seen` null: the panel's first list, or
+  // other settings) = nothing is unread: that list is the starting point.
+  function unreadIds(seen, items) {
+    if (!isSeenMap(seen)) return [];
+    return (items || []).filter((i) => i && typeof i.id === 'string' && !(Object.prototype.hasOwnProperty.call(seen, i.id) && seen[i.id] === taskStamp(i))).map((i) => i.id);
+  }
+
+  // The record to keep after a list arrived: only tasks still on it (one that left and comes
+  // back is new again), each with the stamp last seen — the current one for a read task, the old
+  // one (or none) for an unread task, which stays unread until marked. `readIds`: tasks to mark
+  // read now ('all' = every one).
+  function nextSeen(seen, items, readIds = []) {
+    const first = !isSeenMap(seen);
+    const read = readIds === 'all' ? null : new Set(readIds);
+    const out = []; // entries: an id may be any string ('__proto__' included)
+    for (const i of items || []) {
+      if (!i || typeof i.id !== 'string') continue;
+      const had = !first && Object.prototype.hasOwnProperty.call(seen, i.id);
+      if (first || !read || read.has(i.id) || (had && seen[i.id] === taskStamp(i))) out.push([i.id, taskStamp(i)]);
+      else if (had) out.push([i.id, seen[i.id]]);
+    }
+    return Object.fromEntries(out);
+  }
+
+  // The number shown on a tab or a panel header: '' for none, capped so it stays short.
+  function unreadLabel(count) {
+    const n = Number.isFinite(count) ? Math.floor(count) : 0;
+    return n <= 0 ? '' : n > 99 ? '99+' : String(n);
+  }
+
+  const taskView = { taskStamp, unreadIds, nextSeen, unreadLabel, BACKLOG_PROJECTS_MAX, filterProjects, SLACK_CHANNELS_MAX, filterChannels, BACKLOG_SPACES_MAX, backlogPanelId, panelList, REPOS_MAX, PANEL_MIN, EDITOR_MIN, PANEL_DEFAULT, clampPanelWidth, fitPanelWidths, filterRepos, isOverdue, timeLabel, terminalUrl };
   if (typeof module !== 'undefined' && module.exports) module.exports = taskView;
   if (typeof window !== 'undefined') window.taskView = taskView;
 })();
