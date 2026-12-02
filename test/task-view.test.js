@@ -133,3 +133,50 @@ test('filterProjects matches key or name case-insensitively and lists checked pr
   assert.deepEqual(view.filterProjects(ps, '', new Set([3])).map((p) => p.id), [3, 1, 2]);
   assert.deepEqual(view.filterProjects(ps, 'zzz'), []);
 });
+
+test('unreadIds: nothing is unread without a record; then new tasks and changed stamps are', () => {
+  const items = [{ id: 'a', updated: '1' }, { id: 'b', updated: '2' }, { id: 's' }];
+  assert.deepEqual(view.unreadIds(null, items), []);
+  assert.deepEqual(view.unreadIds([], items), []);
+  assert.deepEqual(view.unreadIds({ a: '1', b: '2', s: '' }, items), []);
+  assert.deepEqual(view.unreadIds({ a: '1', b: '1' }, items), ['b', 's']);
+  assert.deepEqual(view.unreadIds({}, items), ['a', 'b', 's']);
+  assert.deepEqual(view.unreadIds({ constructor: '' }, [{ id: 'toString' }, { id: 'constructor' }, null, { id: 5 }]), ['toString']);
+});
+
+test('nextSeen: the first list is the starting point; later ones keep unread tasks unread until marked', () => {
+  const v1 = [{ id: 'a', updated: '1' }, { id: 'b', updated: '1' }];
+  const seen1 = view.nextSeen(null, v1);
+  assert.deepEqual(seen1, { a: '1', b: '1' });
+  const v2 = [{ id: 'a', updated: '2' }, { id: 'c', updated: '1' }, { id: 'b', updated: '1' }];
+  const seen2 = view.nextSeen(seen1, v2);
+  assert.deepEqual(seen2, { a: '1', b: '1' }, 'a keeps its old stamp, c has none: both stay unread');
+  assert.deepEqual(view.unreadIds(seen2, v2), ['a', 'c']);
+  assert.deepEqual(view.unreadIds(view.nextSeen(seen2, v2), v2), ['a', 'c'], 'a refresh marks nothing read');
+  const seen3 = view.nextSeen(seen2, v2, ['a']);
+  assert.deepEqual(view.unreadIds(seen3, v2), ['c']);
+  assert.deepEqual(view.unreadIds(view.nextSeen(seen3, v2, 'all'), v2), []);
+});
+
+test('nextSeen: a task that left the list is forgotten, so it is new again when it comes back', () => {
+  const seen = view.nextSeen({ a: '1', gone: '1' }, [{ id: 'a', updated: '1' }]);
+  assert.deepEqual(seen, { a: '1' });
+  assert.deepEqual(view.unreadIds(seen, [{ id: 'a', updated: '1' }, { id: 'gone', updated: '1' }]), ['gone']);
+  assert.deepEqual(view.nextSeen({ a: '1' }, []), {});
+});
+
+test('nextSeen: any string is an id, __proto__ included', () => {
+  const items = [{ id: '__proto__', updated: '1' }];
+  const seen = JSON.parse(JSON.stringify(view.nextSeen({}, items, 'all')));
+  assert.deepEqual(view.unreadIds(seen, items), []);
+  assert.deepEqual(view.unreadIds(seen, [{ id: '__proto__', updated: '2' }]), ['__proto__']);
+});
+
+test('unreadLabel: empty for none, capped at 99+', () => {
+  assert.equal(view.unreadLabel(0), '');
+  assert.equal(view.unreadLabel(undefined), '');
+  assert.equal(view.unreadLabel(-1), '');
+  assert.equal(view.unreadLabel(3), '3');
+  assert.equal(view.unreadLabel(99), '99');
+  assert.equal(view.unreadLabel(100), '99+');
+});

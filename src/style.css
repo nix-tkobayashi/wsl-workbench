@@ -349,6 +349,10 @@ body.resizing iframe { pointer-events:none; }
 .task-head { display:flex; align-items:center; gap:6px; padding:6px 8px; border-bottom:1px solid var(--border); color:var(--muted); white-space:nowrap; }
 .task-title { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; font-weight:600; color:var(--text); }
 .task-count { flex:0 1 auto; min-width:0; overflow:hidden; }
+.task-unread { flex:0 0 auto; min-width:8px; padding:0 5px; height:15px; line-height:15px; border:0; border-radius:8px; background:#e3b341; color:#1e1e1e; font-size:10px; font-weight:600; cursor:pointer; }
+.task-unread:hover { background:#f0c95c; }
+.task-new { flex:0 0 auto; color:#e3b341; font-size:9px; }
+.task-item-row.unread .task-item-title { font-weight:600; }
 .task-updated { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; font-size:11px; }
 .task-btn { flex:0 0 auto; padding:1px 5px; background:transparent; border:0; border-radius:4px; color:var(--muted); font-size:13px; line-height:1.2; cursor:pointer; }
 .task-btn:hover:not(:disabled) { background:#3a3a3a; color:var(--text); }

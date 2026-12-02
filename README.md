@@ -208,6 +208,19 @@ set up the window looks as before. Settings are per workspace.
 - Newest update first (with a note when there are more than can be fetched). Click an item to open it in the browser; → on an item
   types its URL into the focused terminal pane, without Enter (v0.44.0). ⟳ refreshes; panels also refresh
   every 5 minutes. View → *Task Panels* hides/shows them.
+- **New and updated tasks (v0.52.0)**: a task that is new on a list, or whose last update changed since you last saw it, gets a
+  yellow ● and a bold title; the panel header and the workspace's tab show how many there are. Clicking a task marks it read,
+  clicking the number in the header marks the whole panel read. A panel's first list (and the first after its settings change)
+  is the starting point — nothing is marked. What you have seen is remembered across restarts, so changes made while the app
+  was closed show up. Panels now also refresh in the tabs that are not in front. Slack to-dos carry no update time: only new
+  ones are marked. An update is whatever the service counts as one, your own comments included.
+- **Readable from the terminal (v0.52.0)**: each time a panel fetches its list, the same list is written as JSON into the
+  workspace's distro, so an agent running in a terminal pane (e.g. Claude Code asked to "look at my GitHub tasks") can read
+  what the panel shows: `~/.cache/wsl-workbench/tasks/<folder>-<hash>/<panel>.json` (`github.json`,
+  `gitlab.json`, `slack.json`, `backlog-<space>.<domain>.json`). A file names its workspace (`workspace.path`), when it was
+  fetched (`fetchedAt`) and the items (`ref`, `title`, `url`, `kind`, `roles`, `status`, `due`, `updated`) — never a token. Files
+  are private to your user (mode 600); a failed refresh keeps the previous file, and removing a panel's settings removes its
+  file. Local distros only (not remote workspaces), and only while the distro is running.
 
 ## Remote workspaces over ssh (v0.38.0)
 

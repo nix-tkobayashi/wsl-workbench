@@ -26,6 +26,8 @@
       el.className = 'wtab' + (tab.id === state.activeId ? ' active' : '');
       el.dataset.id = String(tab.id);
       el.title = tab.tooltip || tab.title; // hover shows the full text even when the tab is ellipsized
+      const unread = window.taskView.unreadLabel(tab.unread);
+      if (unread) el.title += `\n${t('tabs.taskUpdates').replace('{n}', String(tab.unread))}`;
       const title = document.createElement('span');
       title.className = 'wtab-title';
       title.textContent = tab.title;
@@ -36,7 +38,14 @@
         event.stopPropagation();
         window.api.tabsClose(tab.id);
       });
-      el.append(title, close);
+      el.append(title);
+      if (unread) {
+        const badge = document.createElement('span');
+        badge.className = 'wtab-badge';
+        badge.textContent = unread;
+        el.append(badge);
+      }
+      el.append(close);
       el.addEventListener('pointerdown', (event) => onTabPointerDown(event, tab.id, el));
       // Middle-click closes, like every tabbed UI.
       el.addEventListener('auxclick', (event) => {

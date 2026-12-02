@@ -11,6 +11,7 @@ body { margin:0; overflow:hidden; background:var(--bg); color:var(--text); font-
 .wtab:hover { background:var(--hover); }
 .wtab.active { background:#1e1e1e; color:var(--text); }
 .wtab-title { overflow:hidden; text-overflow:ellipsis; }
+.wtab-badge { flex:none; min-width:8px; padding:0 4px; height:14px; line-height:14px; border-radius:7px; background:#e3b341; color:#1e1e1e; font-size:10px; font-weight:600; text-align:center; }
 .wtab-close { width:16px; height:16px; line-height:14px; text-align:center; border-radius:3px; color:var(--muted); flex:none; }
 .wtab-close:hover { background:#555; color:#fff; }
 /* Drag feedback: the grabbed tab follows the pointer inside the strip, dims when torn outside. */

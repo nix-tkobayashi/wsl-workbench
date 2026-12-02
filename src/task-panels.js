@@ -12,7 +12,47 @@
 
   let taskConfig = emptyConfig();
   let gen = 0; // bumped on every workspace change: results for the previous one are dropped
-  const freshState = () => ({ loading: false, items: null, truncated: false, error: null, at: null });
+  const freshState = () => ({ loading: false, items: null, truncated: false, error: null, at: null, unread: new Set() });
+
+  // What the user has seen of a panel's list (view.unreadIds / nextSeen), kept across restarts:
+  // { cfg, seen } per workspace and panel. A record made under other settings doesn't count —
+  // the first list of new settings is a starting point, not a pile of new tasks.
+  const seenKey = (p) => `taskSeen:${config.distro}:${config.wslPath}:${p.id}`;
+  const seenMemory = new Map(); // the same records, for when localStorage can't be read or written
+  function readSeen(p) {
+    const usable = (rec) => (rec && rec.cfg === JSON.stringify(p.cfg) && rec.seen && typeof rec.seen === 'object' ? rec.seen : null);
+    let stored = null;
+    try { stored = usable(JSON.parse(localStorage.getItem(seenKey(p)) || 'null')); } catch {}
+    return stored || usable(seenMemory.get(seenKey(p)));
+  }
+  function writeSeen(p, seen) {
+    const rec = { cfg: JSON.stringify(p.cfg), seen };
+    seenMemory.set(seenKey(p), rec);
+    try { localStorage.setItem(seenKey(p), JSON.stringify(rec)); } catch {}
+  }
+  // After a list arrived, or tasks were marked read (`readIds`, 'all'): what is unread now.
+  function updateUnread(p, readIds = []) {
+    const st = p.state;
+    if (!config || !st.items) { st.unread = new Set(); return; }
+    const seen = view.nextSeen(readSeen(p), st.items, readIds);
+    writeSeen(p, seen);
+    st.unread = new Set(view.unreadIds(seen, st.items));
+  }
+  function markRead(p, readIds) {
+    if (!p.state.unread.size) return;
+    updateUnread(p, readIds);
+    render(p);
+    reportUnread();
+  }
+  // The tab of this workspace shows the total (main, tabs:state).
+  let reported = -1;
+  function reportUnread() {
+    let total = 0;
+    for (const p of panels.values()) total += p.state.unread.size;
+    if (total === reported) return;
+    reported = total;
+    window.api.tasksUnread(total);
+  }
   // The panels on screen, left to right (view.panelList of the settings): id -> { id, provider,
   // title, cfg, root, handle, state }. A Backlog space has its own panel ('backlog:<space>.<domain>').
   const panels = new Map();
@@ -115,7 +155,13 @@
     const wrap = el('div', 'task-item-row');
     const node = p.provider === 'github' || p.provider === 'gitlab' ? githubItemEl(item) : plainItemEl(item);
     node.dataset.id = item.id;
-    node.addEventListener('click', () => window.api.openExternal(item.url));
+    if (p.state.unread.has(item.id)) {
+      wrap.classList.add('unread');
+      const dot = el('span', 'task-new', '●');
+      dot.title = t('tasks.unreadItem');
+      (node.querySelector('.task-line1') || node).prepend(dot);
+    }
+    node.addEventListener('click', () => { window.api.openExternal(item.url); markRead(p, [item.id]); });
     const insert = el('button', 'task-btn task-insert', '→');
     insert.dataset.id = item.id;
     insert.title = t('tasks.insertUrl');
@@ -138,6 +184,10 @@
     refreshBtn.title = t('tasks.refresh');
     root.querySelector('.task-settings').title = t('tasks.settings');
     root.querySelector('.task-count').textContent = st.items ? `(${st.items.length})` : '';
+    const unreadBtn = root.querySelector('.task-unread');
+    unreadBtn.textContent = view.unreadLabel(st.unread.size);
+    unreadBtn.title = t('tasks.unread').replace('{n}', String(st.unread.size));
+    unreadBtn.classList.toggle('hidden', !st.unread.size);
     root.querySelector('.task-updated').textContent = st.at ? t('tasks.updatedAt').replace('{time}', view.timeLabel(st.at)) : '';
     const msg = root.querySelector('.task-message');
     let text = '';
@@ -174,9 +224,10 @@
     // The workspace changed meanwhile (its own refresh is under way), or the panel's settings did.
     if (myGen !== gen || panels.get(p.id) !== p || p.state !== st) return;
     st.loading = false;
-    if (res && res.ok) { st.items = res.items || []; st.truncated = !!res.truncated; st.error = null; st.at = new Date(); }
+    if (res && res.ok) { st.items = res.items || []; st.truncated = !!res.truncated; st.error = null; st.at = new Date(); updateUnread(p); }
     else st.error = (res && res.error) || 'network';
     render(p);
+    reportUnread();
   }
 
   function createPanel(desc) {
@@ -186,10 +237,12 @@
     const head = el('div', 'task-head');
     const refreshBtn = el('button', 'task-btn task-refresh', '⟳');
     const settingsBtn = el('button', 'task-btn task-settings', '⚙');
-    head.append(el('span', 'task-title'), el('span', 'task-count'), el('span', 'task-updated'), refreshBtn, settingsBtn);
+    const unreadBtn = el('button', 'task-unread hidden');
+    head.append(el('span', 'task-title'), el('span', 'task-count'), unreadBtn, el('span', 'task-updated'), refreshBtn, settingsBtn);
     root.append(head, el('div', 'task-message hidden'), el('div', 'task-list'));
     const p = { ...desc, root, handle, state: freshState() };
     refreshBtn.addEventListener('click', () => refreshOne(p.id));
+    unreadBtn.addEventListener('click', () => markRead(p, 'all'));
     settingsBtn.addEventListener('click', () => openSettings(p.provider, p.id));
     initResizer(p);
     return p;
@@ -227,6 +280,7 @@
     }
     for (const p of panels.values()) render(p);
     layoutPanels();
+    reportUnread(); // a panel that went took its unread tasks along
   }
 
   // Re-read the settings first: another window on the same workspace may have changed them
@@ -773,7 +827,9 @@
       requestAnimationFrame(() => { fitQueued = false; layoutPanels(); });
     }).observe(row);
     window.api.onLangChanged(() => { for (const p of panels.values()) render(p); }); // runs after renderer's handler switched currentLang
-    setInterval(() => { if (!document.hidden) refreshAll(); }, REFRESH_MS);
+    // Also while hidden (another tab of the window is in front, or the window is minimized): the
+    // tab shows when one of its tasks is new or updated.
+    setInterval(() => refreshAll(), REFRESH_MS);
     // Back from minimized: catch up if the last refresh is stale.
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) return;
