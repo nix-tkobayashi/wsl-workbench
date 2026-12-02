@@ -351,6 +351,7 @@ body.resizing iframe { pointer-events:none; }
 .task-count { flex:0 1 auto; min-width:0; overflow:hidden; }
 .task-unread { flex:0 0 auto; min-width:8px; padding:0 5px; height:15px; line-height:15px; border:0; border-radius:8px; background:#e3b341; color:#1e1e1e; font-size:10px; font-weight:600; cursor:pointer; }
 .task-unread:hover { background:#f0c95c; }
+.task-unread.hidden { display:none; }
 .task-new { flex:0 0 auto; color:#e3b341; font-size:9px; }
 .task-item-row.unread .task-item-title { font-weight:600; }
 .task-updated { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; font-size:11px; }

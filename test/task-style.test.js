@@ -34,3 +34,9 @@ test('task list row keeps the insert button visible beside a shrinkable task', (
   assert.match(item, /min-width:\s*0/);
   assert.match(ruleBody('.task-btn'), /flex:\s*0 0 auto/);
 });
+
+// The unread button is hidden with the `hidden` class when nothing is unread (task-panels.js
+// render); without its own rule it stayed on screen as an empty yellow pill that did nothing.
+test('unread button disappears when nothing is unread', () => {
+  assert.match(ruleBody('.task-unread.hidden'), /display:\s*none/);
+});
