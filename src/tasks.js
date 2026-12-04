@@ -14,6 +14,7 @@ const GITHUB_REPO_PAGES_MAX = 10;      // 1000 repos per owner is plenty for a p
 const GITHUB_SEARCH_PAGES_MAX = 10;    // the search API returns at most 1000 results per query
 const GITHUB_SEARCH_REQUESTS_MAX = 20; // per refresh: stays under the 30 searches/minute limit
 const BACKLOG_ISSUE_PAGES_MAX = 10;
+const BACKLOG_WATCH_PAGES_MAX = 10;     // × 100 watched issues, closed ones included (they are dropped here)
 const BACKLOG_CLOSED_STATUS_ID = 4;    // Backlog's built-in "Closed" (完了) status; it can't be deleted
 const BACKLOG_DEFAULT_OPEN_STATUSES = [1, 2, 3];
 const GITLAB_PAGES_MAX = 5;            // × 100 per list (issues, MRs assigned, MRs to review)
@@ -44,7 +45,9 @@ function normalizeBacklog(raw) {
   // The projects whose issues are shown (issue #138), by id; none = all of the space's.
   const projects = [...new Set((Array.isArray(raw.projects) ? raw.projects : []).filter((p) => Number.isSafeInteger(p) && p > 0))];
   if (projects.length > BACKLOG_PROJECTS_MAX) return null;
-  return { tokenKey: raw.tokenKey, space, domain, projects };
+  // Issues the user watches are listed too, apart from the assigned ones — unless switched off.
+  // (Settings saved before that existed have no such field: on.)
+  return { tokenKey: raw.tokenKey, space, domain, projects, watching: raw.watching !== false };
 }
 
 // The host as typed or pasted (a URL's host is taken; case is dropped) → 'host[:port]', or null.
@@ -473,22 +476,50 @@ async function fetchBacklogProjects({ apiKey, space, domain, fetchImpl = fetch }
     .sort((a, b) => a.key.localeCompare(b.key) || a.id - b.id);
 }
 
-function backlogItem(base, raw) {
+// `role`: 'assignee' (assigned to the user) or 'watcher' (on the user's watch list).
+function backlogItem(base, raw, role) {
   const key = String(raw.issueKey || '');
   return {
     id: key,
     url: `${base}/view/${encodeURIComponent(key)}`,
     ref: key,
     title: String(raw.summary || ''),
+    roles: [role],
     status: raw.status && typeof raw.status.name === 'string' ? raw.status.name : '',
     due: typeof raw.dueDate === 'string' ? raw.dueDate.slice(0, 10) : null,
     updated: raw.updated || null
   };
 }
 
+// The issues on the user's watch list, most recently updated first → { issues, truncated }.
+// The list has no status or project filter of its own: closed issues and those of other projects
+// come along and are dropped by the caller.
+async function listBacklogWatched(fetchImpl, base, apiKey, userId) {
+  const params = [['sort', 'issueUpdated'], ['order', 'desc']];
+  const watchUrl = (count, offset) => backlogUrl(base, `/users/${userId}/watchings`, apiKey, [...params, ['count', count], ['offset', offset]]);
+  const issues = [];
+  let truncated = false;
+  for (let page = 0; page < BACKLOG_WATCH_PAGES_MAX; page++) {
+    const batch = await getJson(fetchImpl, 'backlog', watchUrl(100, page * 100));
+    if (!Array.isArray(batch)) throw new TaskError('bad-response');
+    for (const w of batch) if (w && w.issue && typeof w.issue === 'object') issues.push(w.issue);
+    if (batch.length < 100) break;
+    if (page === BACKLOG_WATCH_PAGES_MAX - 1) {
+      // A full last page: only "more" if one more entry exists past it.
+      const probe = await getJson(fetchImpl, 'backlog', watchUrl(1, (page + 1) * 100));
+      if (!Array.isArray(probe)) throw new TaskError('bad-response');
+      truncated = probe.length > 0;
+    }
+  }
+  return { issues, truncated };
+}
+
 // → { items, truncated } (truncated: more than the 1000 issues fetched).
 // `projects`: ids of the projects picked in the settings (none = every project).
-async function fetchBacklogTasks({ apiKey, space, domain, projects = [], fresh = false, fetchImpl = fetch, statusCache = backlogStatusCache }) {
+// `watching`: also list the open issues the user watches. Every item says what it is to the user
+// (`roles`: 'assignee', 'watcher', or both); the assigned ones come first, then those only
+// watched — the two groups the panel shows apart — each newest update first.
+async function fetchBacklogTasks({ apiKey, space, domain, projects = [], watching = false, fresh = false, fetchImpl = fetch, statusCache = backlogStatusCache }) {
   const base = backlogBase(space, domain);
   const me = await getJson(fetchImpl, 'backlog', backlogUrl(base, '/users/myself', apiKey));
   if (!me || !Number.isInteger(me.id)) throw new TaskError('bad-response');
@@ -511,9 +542,23 @@ async function fetchBacklogTasks({ apiKey, space, domain, projects = [], fresh =
       truncated = Array.isArray(probe) && probe.length > 0;
     }
   }
-  const items = sortByUpdated(issues.filter((i) => i && i.issueKey && !(i.status && i.status.id === BACKLOG_CLOSED_STATUS_ID))
-    .map((i) => backlogItem(base, i)));
-  return { items, truncated };
+  const open = (i) => i && i.issueKey && !(i.status && i.status.id === BACKLOG_CLOSED_STATUS_ID);
+  const items = sortByUpdated(issues.filter(open).map((i) => backlogItem(base, i, 'assignee')));
+  if (watching !== true) return { items, truncated };
+  const watched = await listBacklogWatched(fetchImpl, base, apiKey, me.id);
+  const byKey = new Map(items.map((i) => [i.id, i]));
+  const wanted = new Set(projectIds);
+  const onlyWatched = [];
+  for (const raw of watched.issues) {
+    if (!open(raw) || (wanted.size && !wanted.has(raw.projectId))) continue;
+    const item = backlogItem(base, raw, 'watcher');
+    const mine = byKey.get(item.id);
+    if (mine) { if (!mine.roles.includes('watcher')) mine.roles.push('watcher'); continue; }
+    byKey.set(item.id, item); // a key listed twice is kept once
+    // Assigned to the user but not on the list above (it was cut at its cap): still one of theirs.
+    if (raw.assignee && raw.assignee.id === me.id) { item.roles = ['assignee', 'watcher']; items.push(item); } else onlyWatched.push(item);
+  }
+  return { items: [...sortByUpdated(items), ...sortByUpdated(onlyWatched)], truncated: truncated || watched.truncated };
 }
 
 // --- shared ---

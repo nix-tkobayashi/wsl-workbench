@@ -180,3 +180,16 @@ test('unreadLabel: empty for none, capped at 99+', () => {
   assert.equal(view.unreadLabel(99), '99');
   assert.equal(view.unreadLabel(100), '99+');
 });
+
+test('watchSections splits a Backlog list into my tasks and the issues only watched', () => {
+  const a = { id: 'A-1', roles: ['assignee'] };
+  const both = { id: 'A-2', roles: ['assignee', 'watcher'] };
+  const w = { id: 'W-1', roles: ['watcher'] };
+  const plain = { id: 'P-1' }; // no roles (a list fetched by an older version): mine
+  assert.deepEqual(view.watchSections([w, a, both, plain, null]), [{ key: 'mine', items: [a, both, plain] }, { key: 'watching', items: [w] }]);
+  // A group without items has no heading.
+  assert.deepEqual(view.watchSections([a]), [{ key: 'mine', items: [a] }]);
+  assert.deepEqual(view.watchSections([w]), [{ key: 'watching', items: [w] }]);
+  assert.deepEqual(view.watchSections([]), []);
+  assert.deepEqual(view.watchSections(null), []);
+});

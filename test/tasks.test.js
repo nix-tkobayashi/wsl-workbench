@@ -30,7 +30,7 @@ test('normalizeConfig keeps only well-formed settings', () => {
   });
   assert.deepEqual(cfg.github, { tokenKey: 'GH_TOKEN', repos: ['a/b', 'org/r.e-p_o'] });
   // Settings saved before issue #134 hold one space as an object: it becomes a list of one.
-  assert.deepEqual(cfg.backlog, [{ tokenKey: 'BL_KEY', space: 'myspace', domain: 'jp', projects: [] }]);
+  assert.deepEqual(cfg.backlog, [{ tokenKey: 'BL_KEY', space: 'myspace', domain: 'jp', projects: [], watching: true }]);
   assert.equal(cfg.slack, null);
   assert.equal(tasks.normalizeGithub({ tokenKey: '../x', repos: ['a/b'] }), null);
   assert.equal(tasks.normalizeBacklog({ tokenKey: 'K', space: 'evil.com/x' }), null);
@@ -286,7 +286,7 @@ test('normalizeConfig keeps several Backlog spaces (each once, up to the cap) an
     ],
     slack: { tokenKey: 'SLACK', extra: 1 }
   });
-  assert.deepEqual(cfg.backlog, [{ tokenKey: 'K1', space: 'one', domain: 'com', projects: [] }, { tokenKey: 'K3', space: 'one', domain: 'jp', projects: [] }]);
+  assert.deepEqual(cfg.backlog, [{ tokenKey: 'K1', space: 'one', domain: 'com', projects: [], watching: true }, { tokenKey: 'K3', space: 'one', domain: 'jp', projects: [], watching: true }]);
   assert.deepEqual(cfg.slack, { tokenKey: 'SLACK', channels: [] });
   assert.equal(tasks.normalizeSlack({ tokenKey: '../x' }), null);
   const many = Array.from({ length: 20 }, (_, i) => ({ tokenKey: 'K', space: `s${i}`, domain: 'com' }));
@@ -296,8 +296,8 @@ test('normalizeConfig keeps several Backlog spaces (each once, up to the cap) an
 });
 
 test('applyConfigChange adds, edits and removes one Backlog space without touching the others', () => {
-  const a = { tokenKey: 'KA', space: 'alpha', domain: 'com', projects: [] };
-  const b = { tokenKey: 'KB', space: 'beta', domain: 'jp', projects: [7, 8] };
+  const a = { tokenKey: 'KA', space: 'alpha', domain: 'com', projects: [], watching: true };
+  const b = { tokenKey: 'KB', space: 'beta', domain: 'jp', projects: [7, 8], watching: true };
   let cfg = tasks.applyConfigChange(null, 'backlog', a).config;
   cfg = tasks.applyConfigChange(cfg, 'backlog', b).config;
   assert.deepEqual(cfg.backlog, [a, b]);
@@ -353,7 +353,7 @@ test('normalizeBacklog keeps the checked projects (positive integer ids, each on
   assert.equal(tasks.normalizeBacklog({ ...base, projects: many.slice(0, 100) }).projects.length, 100);
   // Editing a space's projects keeps it the same space (same panel).
   const cfg = tasks.applyConfigChange({ backlog: [base] }, 'backlog', { ...base, projects: [7] }, 'backlog:s.com').config;
-  assert.deepEqual(cfg.backlog, [{ ...base, projects: [7] }]);
+  assert.deepEqual(cfg.backlog, [{ ...base, projects: [7], watching: true }]);
 });
 
 test('fetchBacklogTasks with projects picked asks only their issues and statuses', async () => {
@@ -491,4 +491,96 @@ test('fetchGitlabTasks follows pages, reports a list cut short, and maps errors'
   assert.equal(await code([{ match: '/user', throws: new Error('redirect') }]), 'network');
   // Only a host as the settings hold it: nothing is asked of anything else.
   for (const bad of ['evil.example/x', 'https://gitlab.com', 'GitLab.com', '', null]) assert.equal(await code([], bad), 'bad-host');
+});
+
+test('normalizeBacklog lists watched issues unless switched off', () => {
+  const base = { tokenKey: 'K', space: 's', domain: 'com' };
+  assert.equal(tasks.normalizeBacklog(base).watching, true); // settings saved before the option existed
+  assert.equal(tasks.normalizeBacklog({ ...base, watching: true }).watching, true);
+  assert.equal(tasks.normalizeBacklog({ ...base, watching: false }).watching, false);
+  assert.equal(tasks.normalizeBacklog({ ...base, watching: 0 }).watching, true); // only a real `false` switches it off
+  const cfg = tasks.applyConfigChange({ backlog: [base] }, 'backlog', { ...base, watching: false }, 'backlog:s.com').config;
+  assert.deepEqual(cfg.backlog, [{ ...base, projects: [], watching: false }]);
+});
+
+const watchRoutes = (watchings, issues = [], more = []) => [
+  { match: '/users/myself', body: { id: 42 } },
+  { match: (u) => /\/projects\?/.test(u), body: [{ id: 7 }, { id: 8 }] },
+  { match: '/statuses', body: [{ id: 1 }, { id: 4 }] },
+  ...more,
+  { match: '/users/42/watchings?', body: watchings },
+  { match: '/issues?', body: issues }
+];
+const watch = (issueKey, updated, extra = {}) => ({ id: 1, type: 'issue', issue: { issueKey, projectId: 7, summary: `s ${issueKey}`, status: { id: 1, name: 'Open' }, updated, ...extra } });
+
+test('fetchBacklogTasks with watching lists watched issues after my own, each marked with its role', async () => {
+  const f = fakeFetch(watchRoutes([
+    watch('W-1', '2026-01-10T00:00:00Z'),
+    watch('W-2', '2026-05-01T00:00:00Z', { dueDate: '2026-06-01T00:00:00Z' }),
+    watch('MY-1', '2026-02-01T00:00:00Z'),                              // also assigned to me
+    watch('W-3', '2026-06-01T00:00:00Z', { status: { id: 4, name: 'Closed' } }),
+    watch('W-2', '2026-05-01T00:00:00Z'),                               // listed twice: kept once
+    watch('MY-9', '2026-01-01T00:00:00Z', { assignee: { id: 42 } }),    // mine, though the assigned list didn't have it (cut at its cap)
+    watch('W-4', '2026-01-02T00:00:00Z', { assignee: { id: 5 } }),      // someone else's
+    { id: 9, type: 'issue', issue: null }, null
+  ], [
+    { issueKey: 'MY-1', summary: 'mine', status: { id: 1, name: 'Open' }, updated: '2026-02-01T00:00:00Z' },
+    { issueKey: 'MY-2', summary: 'mine too', status: { id: 1, name: 'Open' }, updated: '2026-03-01T00:00:00Z' }
+  ]));
+  const { items, truncated } = await tasks.fetchBacklogTasks({ apiKey: 'k&y', space: 's', domain: 'com', watching: true, fetchImpl: f, statusCache: new Map() });
+  // Mine first (newest update first), then the ones only watched (newest update first) — also
+  // when a watched issue is newer than every one of mine.
+  assert.deepEqual(items.map((i) => [i.ref, i.roles]), [
+    ['MY-2', ['assignee']], ['MY-1', ['assignee', 'watcher']], ['MY-9', ['assignee', 'watcher']],
+    ['W-2', ['watcher']], ['W-1', ['watcher']], ['W-4', ['watcher']]
+  ]);
+  assert.equal(truncated, false);
+  assert.deepEqual({ url: items[3].url, status: items[3].status, due: items[3].due, updated: items[3].updated },
+    { url: 'https://s.backlog.com/view/W-2', status: 'Open', due: '2026-06-01', updated: '2026-05-01T00:00:00Z' });
+  const url = f.calls.find((c) => c.url.includes('/watchings?')).url;
+  assert.ok(url.startsWith('https://s.backlog.com/api/v2/users/42/watchings?apiKey=k%26y&'));
+  const params = new URL(url).searchParams;
+  assert.deepEqual([params.get('sort'), params.get('order'), params.get('count'), params.get('offset')], ['issueUpdated', 'desc', '100', '0']);
+});
+
+test('fetchBacklogTasks without watching asks no watch list', async () => {
+  for (const watching of [false, undefined, 'yes']) {
+    const f = fakeFetch(watchRoutes([watch('W-1', '2026-01-10T00:00:00Z')], [{ issueKey: 'MY-1', status: { id: 1 }, updated: '2026-02-01T00:00:00Z' }]));
+    const { items } = await tasks.fetchBacklogTasks({ apiKey: 'k', space: 's', domain: 'com', watching, fetchImpl: f, statusCache: new Map() });
+    assert.deepEqual(items.map((i) => [i.ref, i.roles]), [['MY-1', ['assignee']]]);
+    assert.ok(!f.calls.some((c) => c.url.includes('/watchings')));
+  }
+});
+
+test('fetchBacklogTasks keeps watched issues to the picked projects, and lists none when every picked project is gone', async () => {
+  const list = [watch('A-1', '2026-01-01T00:00:00Z'), watch('B-1', '2026-01-02T00:00:00Z', { projectId: 8 }), watch('C-1', '2026-01-03T00:00:00Z', { projectId: 9 })];
+  const f = fakeFetch(watchRoutes(list));
+  const some = await tasks.fetchBacklogTasks({ apiKey: 'k', space: 's', domain: 'com', projects: [8], watching: true, fetchImpl: f, statusCache: new Map() });
+  assert.deepEqual(some.items.map((i) => i.ref), ['B-1']);
+  const all = await tasks.fetchBacklogTasks({ apiKey: 'k', space: 's', domain: 'com', watching: true, fetchImpl: fakeFetch(watchRoutes(list)), statusCache: new Map() });
+  assert.deepEqual(all.items.map((i) => i.ref), ['C-1', 'B-1', 'A-1']);
+  const gone = fakeFetch(watchRoutes(list));
+  assert.deepEqual(await tasks.fetchBacklogTasks({ apiKey: 'k', space: 's', domain: 'com', projects: [11], watching: true, fetchImpl: gone, statusCache: new Map() }), { items: [], truncated: false });
+  assert.ok(!gone.calls.some((c) => c.url.includes('/watchings')));
+});
+
+test('fetchBacklogTasks pages the watch list, reports more than it fetched, and fails when it cannot be read', async () => {
+  const page = (from) => Array.from({ length: 100 }, (_, i) => watch(`W-${from + i}`, '2026-01-01T00:00:00Z'));
+  const paged = fakeFetch(watchRoutes([watch('W-999', '2026-01-01T00:00:00Z')], [], [{ match: (u) => u.includes('/watchings?') && u.endsWith('offset=0'), body: page(0) }]));
+  const two = await tasks.fetchBacklogTasks({ apiKey: 'k', space: 's', domain: 'com', watching: true, fetchImpl: paged, statusCache: new Map() });
+  assert.equal(two.items.length, 101);
+  assert.equal(two.truncated, false);
+  assert.deepEqual(paged.calls.filter((c) => c.url.includes('/watchings?')).map((c) => new URL(c.url).searchParams.get('offset')), ['0', '100']);
+  const full = (more) => fakeFetch(watchRoutes(null, [], [
+    { match: (u) => u.includes('/watchings?') && u.endsWith('offset=1000'), body: more ? [watch('W-x', '2026-01-01T00:00:00Z')] : [] },
+    { match: '/watchings?', body: (u) => page(Number(new URL(u).searchParams.get('offset'))) }
+  ]));
+  const exact = await tasks.fetchBacklogTasks({ apiKey: 'k', space: 's', domain: 'com', watching: true, fetchImpl: full(false), statusCache: new Map() });
+  assert.deepEqual([exact.items.length, exact.truncated], [1000, false]);
+  assert.equal((await tasks.fetchBacklogTasks({ apiKey: 'k', space: 's', domain: 'com', watching: true, fetchImpl: full(true), statusCache: new Map() })).truncated, true);
+  // A watch list that can't be read fails the refresh: showing only my own tasks would look like "nothing watched".
+  const denied = fakeFetch(watchRoutes(null, [], [{ match: '/watchings?', status: 403 }]));
+  await assert.rejects(tasks.fetchBacklogTasks({ apiKey: 'k', space: 's', domain: 'com', watching: true, fetchImpl: denied, statusCache: new Map() }), { code: 'forbidden' });
+  const odd = fakeFetch(watchRoutes({ not: 'a list' }));
+  await assert.rejects(tasks.fetchBacklogTasks({ apiKey: 'k', space: 's', domain: 'com', watching: true, fetchImpl: odd, statusCache: new Map() }), { code: 'bad-response' });
 });

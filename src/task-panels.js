@@ -110,7 +110,7 @@
     btn.title = item.url;
     const line1 = el('div', 'task-line1');
     for (const role of item.roles) {
-      const mark = el('span', `task-mark ${role}`, role === 'reviewer' ? '◆' : '●');
+      const mark = el('span', `task-mark ${role}`, ROLE_MARKS[role] || '●');
       mark.title = t(`tasks.role.${role}`);
       line1.appendChild(mark);
     }
@@ -120,8 +120,13 @@
     return btn;
   }
 
-  // Backlog issues and Slack to-dos: [ref] / title / [status] [due].
-  function plainItemEl(item) {
+  // Whether a Backlog panel lists watched issues too: its list is then shown in two groups.
+  const showsWatching = (p) => p.provider === 'backlog' && p.cfg.watching !== false;
+  const ROLE_MARKS = { assignee: '●', reviewer: '◆', watcher: '◎' };
+
+  // Backlog issues and Slack to-dos: [ref] / title / [status] [due]. `marks`: the roles to mark
+  // before the ref (a Backlog panel with watched issues: ● assigned, ◎ watched).
+  function plainItemEl(item, marks = []) {
     const btn = el('button', 'task-item');
     btn.title = item.url;
     const meta = el('div', 'task-meta');
@@ -133,6 +138,11 @@
     }
     if (item.ref) {
       const line1 = el('div', 'task-line1');
+      for (const role of marks) {
+        const mark = el('span', `task-mark ${role}`, ROLE_MARKS[role]);
+        mark.title = t(`tasks.role.${role}`);
+        line1.appendChild(mark);
+      }
       line1.appendChild(el('span', 'task-ref', item.ref));
       btn.appendChild(line1);
     }
@@ -174,8 +184,10 @@
   // One list row: the task itself (click = open in the browser) and its → button.
   function itemRowEl(p, item) {
     const wrap = el('div', 'task-item-row');
-    const node = p.provider === 'github' || p.provider === 'gitlab' ? githubItemEl(item) : plainItemEl(item);
+    const marks = showsWatching(p) && Array.isArray(item.roles) ? item.roles.filter((r) => r === 'assignee' || r === 'watcher') : [];
+    const node = p.provider === 'github' || p.provider === 'gitlab' ? githubItemEl(item) : plainItemEl(item, marks);
     node.dataset.id = item.id;
+    if (marks.length && !marks.includes('assignee')) wrap.classList.add('watching');
     if (p.state.unread.has(item.id)) {
       wrap.classList.add('unread');
       const dot = el('span', 'task-new', '●');
@@ -217,7 +229,7 @@
     let text = '';
     if (st.error) text = errorText(st.error);
     else if (st.items && st.truncated) text = t('tasks.truncated'); // before "empty": an empty partial list proves nothing
-    else if (st.items && !st.items.length) text = t(p.provider === 'slack' ? 'tasks.emptyTodos' : 'tasks.empty');
+    else if (st.items && !st.items.length) text = t(p.provider === 'slack' ? 'tasks.emptyTodos' : showsWatching(p) ? 'tasks.emptyWatching' : 'tasks.empty');
     else if (!st.items && st.loading) text = t('tasks.loading');
     msg.textContent = text;
     msg.classList.toggle('hidden', !text);
@@ -228,10 +240,22 @@
     const focused = active ? active.dataset.id : null;
     const focusedCls = active && active.classList.contains('task-insert') ? '.task-insert' : '.task-item';
     list.textContent = '';
-    for (const item of st.items || []) {
-      const node = itemRowEl(p, item);
-      list.appendChild(node);
-      if (focused && item.id === focused) node.querySelector(focusedCls).focus();
+    // A Backlog panel with watched issues: "My tasks" and "Watching", each under its own heading.
+    const sections = showsWatching(p) ? view.watchSections(st.items || []) : [{ key: null, items: st.items || [] }];
+    for (const section of sections) {
+      // Each group in a box of its own, so its heading stays in view only while its rows do.
+      const box = section.key ? list.appendChild(el('div', 'task-group')) : list;
+      if (section.key) {
+        const head = el('div', `task-section ${section.key}`);
+        head.append(el('span', `task-mark ${section.key === 'watching' ? 'watcher' : 'assignee'}`, ROLE_MARKS[section.key === 'watching' ? 'watcher' : 'assignee']),
+          el('span', 'task-section-name', t(`tasks.section.${section.key}`)), el('span', 'task-section-count', `(${section.items.length})`));
+        box.appendChild(head);
+      }
+      for (const item of section.items) {
+        const node = itemRowEl(p, item);
+        box.appendChild(node);
+        if (focused && item.id === focused) node.querySelector(focusedCls).focus();
+      }
     }
   }
 
@@ -663,8 +687,14 @@
     update();
     const spaceRow = el('div', 'task-row');
     spaceRow.append(space, domain);
+    // Watched issues are listed too (under their own heading) unless this is unchecked.
+    const watching = document.createElement('input');
+    watching.type = 'checkbox';
+    watching.checked = !current || current.watching !== false;
+    const watchLabel = el('label', 'task-check');
+    watchLabel.append(watching, el('span', null, t('tasks.backlogWatching')));
     modalBody.append(field(t('tasks.space'), spaceRow), preview,
-      field(t('tasks.backlogProjects'), search, t('tasks.backlogProjectsHint')), list, countEl);
+      field(t('tasks.backlogProjects'), search, t('tasks.backlogProjectsHint')), list, countEl, watchLabel);
     updateCount();
     loadProjects();
 
@@ -675,7 +705,7 @@
       // Checks made for another space or key than the one now in the form don't apply to it.
       const stale = loadedFor !== `${tokenSel.value}\n${name.toLowerCase()}\n${domain.value}`;
       if (!stale && checked.size > view.BACKLOG_PROJECTS_MAX) return { error: t('tasks.err.tooManyProjects').replace('{max}', String(view.BACKLOG_PROJECTS_MAX)) };
-      return { value: { tokenKey: null, space: name, domain: domain.value, projects: stale ? [] : [...checked] } };
+      return { value: { tokenKey: null, space: name, domain: domain.value, projects: stale ? [] : [...checked], watching: watching.checked } };
     };
   }
 
