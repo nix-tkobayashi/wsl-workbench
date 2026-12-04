@@ -40,3 +40,16 @@ test('task list row keeps the insert button visible beside a shrinkable task', (
 test('unread button disappears when nothing is unread', () => {
   assert.match(ruleBody('.task-unread.hidden'), /display:\s*none/);
 });
+
+// A Backlog panel shows "My tasks" and "Watching" apart: each group under a heading that stays in
+// view while its rows scroll, and watched rows carry their own colour (mark and left edge).
+test('watched Backlog issues are set apart from my own tasks', () => {
+  const head = ruleBody('.task-section');
+  assert.match(head, /position:\s*sticky/);
+  assert.match(head, /top:\s*0/);
+  assert.match(head, /background:/, 'rows must not show through the heading');
+  const colour = (body) => (/color:\s*(#[0-9a-f]+)/i.exec(body) || [])[1];
+  assert.ok(colour(ruleBody('.task-mark.watcher')));
+  assert.notEqual(colour(ruleBody('.task-mark.watcher')), colour(ruleBody('.task-mark.assignee')));
+  assert.match(ruleBody('.task-item-row.watching'), /box-shadow:\s*inset/);
+});

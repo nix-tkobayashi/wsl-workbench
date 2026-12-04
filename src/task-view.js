@@ -142,6 +142,17 @@
     return out;
   }
 
+  // A Backlog panel that also lists watched issues shows two groups apart: the issues assigned to
+  // the user, then those only watched (`roles`, src/tasks.js) → the groups that have items, in
+  // that order: [{ key: 'mine' | 'watching', items }]. An issue both assigned and watched is the
+  // user's own task.
+  function watchSections(items) {
+    const list = Array.isArray(items) ? items.filter(Boolean) : [];
+    const onlyWatched = (i) => Array.isArray(i.roles) && i.roles.includes('watcher') && !i.roles.includes('assignee');
+    return [{ key: 'mine', items: list.filter((i) => !onlyWatched(i)) }, { key: 'watching', items: list.filter(onlyWatched) }]
+      .filter((s) => s.items.length);
+  }
+
   // --- New and updated tasks. A panel remembers, per task id, the `updated` stamp the user last
   // saw (`seen`: { id: stamp }); a task is unread when it isn't there (it is new on the list) or
   // its stamp differs (something happened to it). Tasks without a stamp (Slack to-dos) can only
@@ -179,7 +190,7 @@
     return n <= 0 ? '' : n > 99 ? '99+' : String(n);
   }
 
-  const taskView = { taskStamp, unreadIds, nextSeen, unreadLabel, BACKLOG_PROJECTS_MAX, filterProjects, SLACK_CHANNELS_MAX, filterChannels, BACKLOG_SPACES_MAX, backlogPanelId, panelList, REPOS_MAX, PANEL_MIN, EDITOR_MIN, PANEL_DEFAULT, clampPanelWidth, fitPanelWidths, filterRepos, isOverdue, timeLabel, terminalUrl };
+  const taskView = { watchSections, taskStamp, unreadIds, nextSeen, unreadLabel, BACKLOG_PROJECTS_MAX, filterProjects, SLACK_CHANNELS_MAX, filterChannels, BACKLOG_SPACES_MAX, backlogPanelId, panelList, REPOS_MAX, PANEL_MIN, EDITOR_MIN, PANEL_DEFAULT, clampPanelWidth, fitPanelWidths, filterRepos, isOverdue, timeLabel, terminalUrl };
   if (typeof module !== 'undefined' && module.exports) module.exports = taskView;
   if (typeof window !== 'undefined') window.taskView = taskView;
 })();

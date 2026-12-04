@@ -190,6 +190,11 @@ set up the window looks as before. Settings are per workspace.
     fills both). Listed: open issues (any status but Closed) assigned to you, with status and due date.
     *Projects to show* (v0.47.0) limits the list to the projects you check, out of the space's
     (none checked = all).
+    Watched issues (v0.54.0): the open issues on your watch list are listed too, in the same panel but apart from your own —
+    *My tasks* (●) first, then *Watching* (◎, green, with a green left edge), each under a heading with its count that stays
+    in view while scrolling. An issue you both watch and are assigned is one of your tasks (● ◎). *Projects to show* applies
+    to watched issues as well; uncheck *Also list the issues I watch* in the dialog to list only your own. In the list file
+    (below) every Backlog item says which it is: `roles` holds `assignee`, `watcher`, or both.
     Several spaces (v0.45.0): each has its own panel and its own API key. In the dialog, *Space to
     set up* picks the space to edit or *+ Add a space…*; *Remove* drops only that space.
   - Slack To-dos (v0.45.0): your open to-dos (the list formerly called *Later*), soonest due first,
