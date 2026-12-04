@@ -1,6 +1,6 @@
 // Task panels (issues #127, #133, #134): GitHub tasks, GitLab tasks, the tasks of each Backlog space and Slack
 // To-dos, each in its own resizable panel to the right of the editor. Loaded after renderer.js and
-// uses its globals (config, t, secretsWs, activeTerminal). The main process holds the tokens and
+// uses its globals (config, t, secretsWs, activeTerminal, shellQuotePath). The main process holds the tokens and
 // makes the API calls; this side only names the secret that holds a token.
 (function () {
   const PROVIDERS = ['github', 'gitlab', 'backlog', 'slack'];
@@ -150,6 +150,27 @@
     entry.term.focus();
   }
 
+  // The panel header's →: type the path of the file the panel's list is written to (task-export.js)
+  // into the focused terminal pane, without Enter — "this list" for an agent running there, which
+  // can't see the panel.
+  async function insertListPath(p) {
+    const entry = activeTerminal();
+    const ws = secretsWs();
+    if (!entry || entry.exited || !ws) return;
+    // The file is in the local distro: a pane whose shell runs over ssh can't read it.
+    if (entry.remote) { alert(errorText('export-remote')); return; }
+    const myGen = gen;
+    const st = p.state; // replaced when the panel's settings change: the list clicked is gone then
+    let res;
+    try { res = await window.api.tasksExportPath(p.id, ws); } catch { res = { ok: false, error: 'network' }; }
+    if (myGen !== gen || panels.get(p.id) !== p || p.state !== st) return;
+    if (!res || !res.ok) { alert(errorText((res && res.error) || 'network')); return; }
+    // The wait may have outlasted a pane switch or close: only the pane the click was meant for.
+    if (entry.exited || entry.remote || activeTerminal() !== entry) return;
+    entry.term.paste(`${shellQuotePath(res.path)} `);
+    entry.term.focus();
+  }
+
   // One list row: the task itself (click = open in the browser) and its → button.
   function itemRowEl(p, item) {
     const wrap = el('div', 'task-item-row');
@@ -183,6 +204,9 @@
     refreshBtn.disabled = st.loading;
     refreshBtn.title = t('tasks.refresh');
     root.querySelector('.task-settings').title = t('tasks.settings');
+    const insertList = root.querySelector('.task-insert-list');
+    insertList.title = t('tasks.insertList');
+    insertList.disabled = !st.items; // nothing fetched yet: no file
     root.querySelector('.task-count').textContent = st.items ? `(${st.items.length})` : '';
     const unreadBtn = root.querySelector('.task-unread');
     unreadBtn.textContent = view.unreadLabel(st.unread.size);
@@ -237,11 +261,13 @@
     const head = el('div', 'task-head');
     const refreshBtn = el('button', 'task-btn task-refresh', '⟳');
     const settingsBtn = el('button', 'task-btn task-settings', '⚙');
+    const insertBtn = el('button', 'task-btn task-insert-list', '→');
     const unreadBtn = el('button', 'task-unread hidden');
-    head.append(el('span', 'task-title'), el('span', 'task-count'), unreadBtn, el('span', 'task-updated'), refreshBtn, settingsBtn);
+    head.append(el('span', 'task-title'), el('span', 'task-count'), unreadBtn, el('span', 'task-updated'), insertBtn, refreshBtn, settingsBtn);
     root.append(head, el('div', 'task-message hidden'), el('div', 'task-list'));
     const p = { ...desc, root, handle, state: freshState() };
     refreshBtn.addEventListener('click', () => refreshOne(p.id));
+    insertBtn.addEventListener('click', () => insertListPath(p));
     unreadBtn.addEventListener('click', () => markRead(p, 'all'));
     settingsBtn.addEventListener('click', () => openSettings(p.provider, p.id));
     initResizer(p);

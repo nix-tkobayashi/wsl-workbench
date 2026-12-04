@@ -19,6 +19,29 @@ test('exportFileName: one safe file name per panel id, nothing for other ids', (
   }
 });
 
+test('parseWrittenPath: the path the write printed, only when it is that very file', () => {
+  const p = '/home/me/.cache/wsl-workbench/tasks/proj-1a2b3c/github.json';
+  assert.equal(taskExport.parseWrittenPath(p, 'proj-1a2b3c', 'github.json'), p);
+  const spaced = "/home/it's me/.cache/wsl-workbench/tasks/w-1/backlog-s.backlog.com.json";
+  assert.equal(taskExport.parseWrittenPath(spaced, 'w-1', 'backlog-s.backlog.com.json'), spaced);
+  for (const [out, slug, file] of [
+    ['', 'w-1', 'github.json'], [null, 'w-1', 'github.json'],
+    ['home/me/.cache/wsl-workbench/tasks/w-1/github.json', 'w-1', 'github.json'], // not absolute
+    ['/home/me/.cache/wsl-workbench/tasks/w-2/github.json', 'w-1', 'github.json'], // another workspace
+    ['/home/me/.cache/wsl-workbench/tasks/w-1/gitlab.json', 'w-1', 'github.json'], // another panel
+    ['/home/me/elsewhere/w-1/github.json', 'w-1', 'github.json'],
+    ['/home/me\nrm -rf ~/.cache/wsl-workbench/tasks/w-1/github.json', 'w-1', 'github.json'],
+    ['/home/\u001b[201~/.cache/wsl-workbench/tasks/w-1/github.json', 'w-1', 'github.json'],
+    ['/home/me/.cache/wsl-workbench/tasks/w-1/github.json\n', 'w-1', 'github.json'],
+    ['/home/m\ufffd/.cache/wsl-workbench/tasks/w-1/github.json', 'w-1', 'github.json'],
+    ['/x/.cache/wsl-workbench/tasks/../github.json', '..', 'github.json'],
+    ['/x/.cache/wsl-workbench/tasks/w-1/', 'w-1', ''],
+    [`/${'a'.repeat(5000)}/.cache/wsl-workbench/tasks/w-1/github.json`, 'w-1', 'github.json']
+  ]) {
+    assert.equal(taskExport.parseWrittenPath(out, slug, file), null, JSON.stringify(out).slice(0, 80));
+  }
+});
+
 test('snapshot: what the panel shows, by field name — settings and unknown fields stay out', () => {
   const at = new Date('2026-12-01T03:04:05.000Z');
   const items = [

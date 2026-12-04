@@ -21,6 +21,17 @@ function exportFileName(panelId) {
   return `${id.replace(':', '-')}.json`;
 }
 
+// What WRITE_SCRIPT printed → the file's absolute path, as handed to a terminal by the panel
+// header's →. null unless it is the path of that very file: absolute, ending in our directory,
+// the workspace's slug and the panel's file name, with no control character (nor U+FFFD, which a
+// chunk boundary inside a character leaves in the decoded output).
+function parseWrittenPath(stdout, slug, file) {
+  const part = (v) => typeof v === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(v);
+  if (!part(slug) || !part(file)) return null;
+  const p = String(stdout || '');
+  return p.startsWith('/') && p.endsWith(`/.cache/wsl-workbench/tasks/${slug}/${file}`) && p.length <= 4096 && !/[\x00-\x1f\x7f-\x9f\ufffd]/.test(p) ? p : null;
+}
+
 const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : undefined);
 // A value that is wrong when cut (a URL would point somewhere else): left out when too long.
 const whole = (v, max) => (typeof v === 'string' && v.length <= max ? v : undefined);
@@ -98,4 +109,4 @@ function pruneArgs(distro, slug, keepFiles = []) {
   return ['-d', distro, '--exec', 'bash', '-c', PRUNE_SCRIPT, 'bash', slug, ...keepFiles];
 }
 
-module.exports = { FORMAT, VERSION, ITEMS_MAX, exportFileName, exportItem, snapshot, writeArgs, pruneArgs, WRITE_SCRIPT, PRUNE_SCRIPT };
+module.exports = { FORMAT, VERSION, ITEMS_MAX, exportFileName, parseWrittenPath, exportItem, snapshot, writeArgs, pruneArgs, WRITE_SCRIPT, PRUNE_SCRIPT };
