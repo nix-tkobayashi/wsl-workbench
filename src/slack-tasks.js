@@ -128,6 +128,69 @@ function oneLine(text, max = TITLE_MAX) {
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : s;
 }
 
+// --- A row's text for a message whose `text` is empty (issue #150): apps (Amazon Q's
+// notifications, most bots) put what they say in Block Kit blocks or in attachments instead. ---
+const PARTS_MAX = 20;  // blocks / attachments / fields looked at per message
+const RICH_DEPTH_MAX = 6;
+
+// A Block Kit text object ({ type: 'plain_text' | 'mrkdwn', text }) → one line.
+function textObject(o) {
+  if (!o || typeof o !== 'object' || typeof o.text !== 'string') return '';
+  return o.type === 'plain_text' ? oneLine(o.text) : slackPlainText(o.text);
+}
+
+// A rich_text element (and what it holds), as the text it shows.
+function richText(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > RICH_DEPTH_MAX) return '';
+  if (Array.isArray(node.elements)) return node.elements.slice(0, 200).map((e) => richText(e, depth + 1)).join(node.type === 'rich_text' || node.type === 'rich_text_list' ? ' ' : '');
+  if (node.type === 'link') return typeof node.text === 'string' && node.text ? node.text : typeof node.url === 'string' ? node.url : '';
+  if (node.type === 'emoji') return typeof node.name === 'string' ? `:${node.name}:` : '';
+  if (node.type === 'user') return '@user';
+  if (node.type === 'usergroup') return '@group';
+  if (node.type === 'channel') return '#channel';
+  if (node.type === 'broadcast') return typeof node.range === 'string' ? `@${node.range}` : '';
+  return typeof node.text === 'string' ? node.text : '';
+}
+
+// The first block that says something (a header, a section's text or first field, rich text,
+// a context line) → one line, or ''.
+function blocksText(blocks) {
+  for (const b of Array.isArray(blocks) ? blocks.slice(0, PARTS_MAX) : []) {
+    if (!b || typeof b !== 'object') continue;
+    let text = '';
+    if (b.type === 'rich_text') text = oneLine(richText(b));
+    else if (b.type === 'context') text = oneLine((Array.isArray(b.elements) ? b.elements.slice(0, PARTS_MAX) : []).map(textObject).filter(Boolean).join(' '));
+    else text = textObject(b.text) || (Array.isArray(b.fields) ? b.fields.slice(0, PARTS_MAX).map(textObject).find(Boolean) : '') || '';
+    if (text) return text;
+  }
+  return '';
+}
+
+// The first attachment that says something: its title, else the line above it, its text, its
+// blocks, its first field, and last the fallback (what Slack shows where attachments can't be).
+function attachmentsText(attachments) {
+  for (const a of Array.isArray(attachments) ? attachments.slice(0, PARTS_MAX) : []) {
+    if (!a || typeof a !== 'object') continue;
+    // The first field that says something ("title: value", either part alone when the other is empty).
+    const fieldText = (f) => (f && typeof f === 'object' ? [f.title, f.value].map((v) => (typeof v === 'string' ? slackPlainText(v) : '')).filter(Boolean).join(': ') : '');
+    const field = (Array.isArray(a.fields) ? a.fields.slice(0, PARTS_MAX) : []).map(fieldText).find(Boolean);
+    const markup = (v) => (typeof v === 'string' ? slackPlainText(v) : '');
+    const text = markup(a.title) || markup(a.pretext) || markup(a.text) || blocksText(a.blocks)
+      || (field ? oneLine(field) : '')
+      || markup(a.fallback);
+    if (text) return text;
+  }
+  return '';
+}
+
+// What a message's row shows: its text; without one, what its blocks say, then its attachments,
+// then its first file's title or name.
+function messageTitle(msg) {
+  if (!msg || typeof msg !== 'object') return '';
+  const file = Array.isArray(msg.files) && msg.files[0] && typeof msg.files[0] === 'object' ? msg.files[0] : null;
+  return slackPlainText(msg.text) || blocksText(msg.blocks) || attachmentsText(msg.attachments) || (file ? oneLine(file.title || file.name) : '');
+}
+
 // The workspace's own address from auth.test, the only host links are built on.
 function slackBaseUrl(url) {
   let u;
@@ -228,9 +291,7 @@ async function messageInfo(fetchImpl, creds, channel, ts) {
   let msg = pick(await slackCall(fetchImpl, creds, 'conversations.history', { channel, latest: ts, oldest: ts, inclusive: 'true', limit: '1' }));
   if (!msg) msg = pick(await slackCall(fetchImpl, creds, 'conversations.replies', { channel, ts, latest: ts, oldest: ts, inclusive: 'true', limit: '1' }));
   if (!msg) return { title: '', threadTs: null };
-  let title = slackPlainText(msg.text);
-  if (!title && Array.isArray(msg.files) && msg.files[0]) title = oneLine(msg.files[0].title || msg.files[0].name);
-  return { title, threadTs: typeof msg.thread_ts === 'string' ? msg.thread_ts : null };
+  return { title: messageTitle(msg), threadTs: typeof msg.thread_ts === 'string' ? msg.thread_ts : null };
 }
 
 // One list row for a saved record. A lookup that fails (a channel left, a message deleted) still
@@ -352,4 +413,4 @@ async function fetchSlackChannels({ secret, fetchImpl = fetch }) {
   return { channels: [...out.values()].sort((a, b) => a.name.localeCompare(b.name)), truncated };
 }
 
-module.exports = { fetchSlackChannels, SAVED_PAGES_MAX, SlackError, parseSlackSecret, slackPlainText, slackBaseUrl, slackMessageUrl, slackFileUrl, dueDate, isOpenTodo, sortTodos, fetchSlackTasks, ITEMS_MAX };
+module.exports = { messageTitle, fetchSlackChannels, SAVED_PAGES_MAX, SlackError, parseSlackSecret, slackPlainText, slackBaseUrl, slackMessageUrl, slackFileUrl, dueDate, isOpenTodo, sortTodos, fetchSlackTasks, ITEMS_MAX };

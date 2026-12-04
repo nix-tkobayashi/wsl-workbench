@@ -314,3 +314,48 @@ test('fetchSlackChannels lists the channels the user is in, by name, across page
   const err = await slack.fetchSlackChannels({ secret: SECRET, fetchImpl: fakeSlack({ 'users.conversations': { ok: false, error: 'invalid_auth' } }) }).then(() => null, (e) => e.code);
   assert.equal(err, 'auth');
 });
+
+// Issue #150: an app's notification (Amazon Q, most bots) has an empty `text`; what it says is in
+// its attachments or blocks, and the row showed "(no text)".
+test('messageTitle falls back to blocks, then attachments, then a file, when a message has no text', () => {
+  const t = slack.messageTitle;
+  assert.equal(t({ text: 'plain <https://e.com|link>', blocks: [{ type: 'header', text: { type: 'plain_text', text: 'ignored' } }] }), 'plain link');
+  // Blocks: header, section text / first field, rich text, context.
+  assert.equal(t({ text: '', blocks: [{ type: 'divider' }, { type: 'header', text: { type: 'plain_text', text: 'CloudWatch Alarm | <prod>' } }, { type: 'section', text: { type: 'mrkdwn', text: 'later' } }] }), 'CloudWatch Alarm | <prod>');
+  assert.equal(t({ blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '*Deploy* <https://e.com|#42> &amp; done' } }] }), '*Deploy* #42 & done');
+  assert.equal(t({ blocks: [{ type: 'section', fields: [{ type: 'mrkdwn', text: '' }, { type: 'mrkdwn', text: 'Region: us-east-1' }] }] }), 'Region: us-east-1');
+  assert.equal(t({ blocks: [{ type: 'rich_text', elements: [
+    { type: 'rich_text_section', elements: [{ type: 'text', text: 'Hi ' }, { type: 'user', user_id: 'U1' }, { type: 'text', text: ', see ' }, { type: 'link', url: 'https://e.com', text: 'docs' }, { type: 'emoji', name: 'tada' }] },
+    { type: 'rich_text_list', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'one' }] }, { type: 'rich_text_section', elements: [{ type: 'link', url: 'https://e.com/2' }] }] }
+  ] }] }), 'Hi @user, see docs:tada: one https://e.com/2');
+  assert.equal(t({ blocks: [{ type: 'context', elements: [{ type: 'image', image_url: 'x' }, { type: 'mrkdwn', text: 'by *bot*' }, { type: 'plain_text', text: 'now' }] }] }), 'by *bot* now');
+  // Attachments: title, pretext, text, blocks, first field, fallback — the first that says something.
+  assert.equal(t({ text: '', attachments: [{ color: 'danger' }, { title: 'ALARM: "cpu-high" in &lt;Tokyo&gt;', text: 'details', fallback: 'fb' }] }), 'ALARM: "cpu-high" in <Tokyo>');
+  assert.equal(t({ attachments: [{ pretext: 'pre', text: 'body' }] }), 'pre');
+  assert.equal(t({ attachments: [{ text: 'line 1\nline 2 <https://e.com|here>' }] }), 'line 1 line 2 here');
+  assert.equal(t({ attachments: [{ blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'in a block' } }], fallback: '[no preview available]' }] }), 'in a block');
+  assert.equal(t({ attachments: [{ fields: [{ title: 'Status', value: 'FAILED' }], fallback: 'fb' }] }), 'Status: FAILED');
+  assert.equal(t({ attachments: [{ fields: [{ title: ' ' }, { title: '', value: '' }, { value: 'second <https://e.com|field>' }], fallback: 'fb' }] }), 'second field');
+  assert.equal(t({ attachments: [{ fallback: 'only a fallback' }] }), 'only a fallback');
+  // Blocks before attachments; a file last.
+  assert.equal(t({ blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'block' } }], attachments: [{ title: 'att' }] }), 'block');
+  assert.equal(t({ text: '', blocks: [{ type: 'divider' }], attachments: [{}], files: [{ name: 'a.png' }] }), 'a.png');
+  // Long text is cut to one row; anything malformed gives nothing rather than throwing.
+  assert.equal(Array.from(t({ attachments: [{ title: 'x'.repeat(500) }] })).length, 200);
+  for (const odd of [null, 'x', {}, { blocks: 'x', attachments: 5, files: [null] }, { blocks: [null, 7, { type: 'rich_text', elements: [null, { elements: 'x' }] }, { type: 'section', text: 'x', fields: [null] }, { type: 'context', elements: 'x' }],
+    attachments: [null, 3, { title: 5, fields: [null, {}], blocks: {} }] }]) assert.equal(t(odd), '');
+  let deep = { type: 'text', text: 'bottom' };
+  for (let i = 0; i < 50; i++) deep = { type: 'rich_text_section', elements: [deep] };
+  assert.equal(t({ blocks: [{ type: 'rich_text', elements: [deep] }] }), ''); // nesting no real message has: not followed
+});
+
+test('a to-do on an app notification without text shows the notification\'s title (issue #150)', async () => {
+  const f = fakeSlack({
+    'auth.test': () => ({ ok: true, url: 'https://team.slack.com/', team: 'T' }),
+    'saved.list': () => saved([todo()]),
+    'conversations.info': () => ({ ok: true, channel: { name: 'alerts' } }),
+    'conversations.history': (p) => ({ ok: true, messages: [{ ts: p.latest, text: '', subtype: 'bot_message', attachments: [{ title: 'Amazon Q Developer: build failed', text: 'Pipeline <https://e.com|deploy>' }] }] })
+  });
+  const { items } = await slack.fetchSlackTasks({ secret: 'xoxc-1 xoxd-2', fetchImpl: f, cache: new Map() });
+  assert.deepEqual(items.map((i) => [i.ref, i.title]), [['#alerts', 'Amazon Q Developer: build failed']]);
+});

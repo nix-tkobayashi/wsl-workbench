@@ -198,7 +198,8 @@ set up the window looks as before. Settings are per workspace.
     Several spaces (v0.45.0): each has its own panel and its own API key. In the dialog, *Space to
     set up* picks the space to edit or *+ Add a space…*; *Remove* drops only that space.
   - Slack To-dos (v0.45.0): your open to-dos (the list formerly called *Later*), soonest due first,
-    with the channel and the start of the message; an item opens the message. *Channels to show*
+    with the channel and the start of the message (v0.54.1: for an app's notification without message text — Amazon Q,
+    most bots — the title or first text of its blocks or attachments); an item opens the message. *Channels to show*
     (v0.46.0) limits the list to the channels you check, out of those you are in (none checked =
     all); to-dos outside channels — DMs, group DMs, files — are always shown. Slack has no official
     API for To-dos, so this uses the web client's own, with your signed-in browser session: store
