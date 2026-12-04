@@ -221,6 +221,8 @@ set up the window looks as before. Settings are per workspace.
   fetched (`fetchedAt`) and the items (`ref`, `title`, `url`, `kind`, `roles`, `status`, `due`, `updated`) — never a token. Files
   are private to your user (mode 600); a failed refresh keeps the previous file, and removing a panel's settings removes its
   file. Local distros only (not remote workspaces), and only while the distro is running.
+  **→ in a panel's header (v0.53.0)** types that file's path into the focused terminal pane, without Enter — a way to point
+  the agent at "this list" without describing the panel.
 
 ## Remote workspaces over ssh (v0.38.0)
 

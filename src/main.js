@@ -1928,7 +1928,8 @@ function runWsl(args, input, timeout = 15000) {
     const finish = (res) => { if (!done) { done = true; clearTimeout(timer); resolve(res); } };
     const child = require('child_process').spawn('wsl.exe', args, { windowsHide: true });
     const timer = setTimeout(() => { try { child.kill(); } catch {} finish({ code: -1, stdout, error: 'timeout' }); }, timeout);
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    const decoder = new (require('string_decoder').StringDecoder)('utf8'); // a character may span two chunks
+    child.stdout.on('data', (d) => { stdout += decoder.write(d); });
     child.stderr.on('data', () => {});
     child.on('error', (error) => finish({ code: -1, stdout, error: error.message || String(error) }));
     child.on('close', (code) => finish({ code, stdout }));
@@ -2392,6 +2393,7 @@ const taskExportQueues = new Map(); // workspace id -> tail of its operation cha
 const taskConfigGen = new Map();    // `${workspace id}/${panel id}` -> count of that panel's settings changes this session
 let taskFetchSeq = 0;               // order in which the fetches were started
 const taskExported = new Map();     // `${workspace id}/${file}` -> seq of the fetch last written
+const taskExportPaths = new Map();  // `${workspace id}/${file}` -> the file's path in the distro, as the write printed it
 function queueTaskExport(ws, argsFor, { onlyRunning = true } = {}) {
   if (!ws || isRemoteDistro(ws.distro) || secretsClosing) return;
   const id = secretsLib.workspaceId(ws);
@@ -2407,7 +2409,7 @@ function queueTaskExport(ws, argsFor, { onlyRunning = true } = {}) {
     if (!made) return;
     const { args, input = '', onWritten = null } = made;
     const res = await runWsl(args, input);
-    if (res.code === 0 && onWritten) onWritten();
+    if (res.code === 0 && onWritten) onWritten(res.stdout);
   };
   const tail = (taskExportQueues.get(id) || Promise.resolve()).then(run).catch(() => {});
   taskExportQueues.set(id, tail);
@@ -2426,7 +2428,13 @@ function exportTaskList(ws, panel, data, started) {
   queueTaskExport(ws, () => {
     if (!current()) return null;
     // Counted as written only once it is: after a failed write an older list may still land.
-    return { args: taskExport.writeArgs(ws.distro, secretsLib.workspaceSlug(ws), file), input, onWritten: () => taskExported.set(`${id}/${file}`, started.seq) };
+    const slug = secretsLib.workspaceSlug(ws);
+    const onWritten = (stdout) => {
+      taskExported.set(`${id}/${file}`, started.seq);
+      const written = taskExport.parseWrittenPath(stdout, slug, file);
+      if (written) taskExportPaths.set(`${id}/${file}`, written); else taskExportPaths.delete(`${id}/${file}`);
+    };
+    return { args: taskExport.writeArgs(ws.distro, slug, file), input, onWritten };
   });
 }
 // After a settings change: the file of a panel that is gone, or whose settings changed (its list
@@ -2447,6 +2455,10 @@ function pruneTaskExports(ws, before, provider) {
     const keep = taskView.panelList(readTaskConfig(ws))
       .filter((p) => old.get(p.id) === JSON.stringify(p.cfg))
       .map((p) => taskExport.exportFileName(p.id)).filter(Boolean);
+    // The files about to go are no longer "written" (tasks:exportPath hands out only those that are).
+    for (const key of [...taskExportPaths.keys()]) {
+      if (key.startsWith(`${id}/`) && !keep.includes(key.slice(id.length + 1))) taskExportPaths.delete(key);
+    }
     return { args: taskExport.pruneArgs(ws.distro, secretsLib.workspaceSlug(ws), keep) };
   }, { onlyRunning: false });
 }
@@ -2526,6 +2538,24 @@ ipcMain.handle('tasks:list', (event, { panel, workspace = null, fresh = false } 
     exportTaskList(ws, found, data, started);
     return data;
   })());
+});
+
+// The panel header's →: where the panel's list is written (src/task-export.js), once the writes
+// under way are done — so the path handed to an agent names a file that is there.
+ipcMain.handle('tasks:exportPath', async (event, { panel, workspace = null } = {}) => {
+  const ws = secretsWorkspaceFor(event.sender, workspace);
+  if (!ws || typeof panel !== 'string') return { ok: false, error: 'workspace' };
+  if (isRemoteDistro(ws.distro)) return { ok: false, error: 'export-remote' };
+  const id = secretsLib.workspaceId(ws);
+  const file = taskExport.exportFileName(panel);
+  if (!file) return { ok: false, error: 'invalid' };
+  // Whatever was queued meanwhile too (a settings change in another window removes files).
+  for (let i = 0; i < 20 && taskExportQueues.has(id); i++) await taskExportQueues.get(id);
+  if (taskExportQueues.has(id)) return { ok: false, error: 'export-missing' };
+  if (!taskView.panelList(readTaskConfig(ws)).some((p) => p.id === panel)) return { ok: false, error: 'not-configured' };
+  // Written this session, and not removed since by a settings change (pruneTaskExports).
+  const filePath = taskExportPaths.get(`${id}/${file}`);
+  return filePath ? { ok: true, path: filePath } : { ok: false, error: 'export-missing' };
 });
 
 // Settings dialog: the owners (account + organizations) and an owner's repositories for a token

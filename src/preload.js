@@ -73,6 +73,7 @@ contextBridge.exposeInMainWorld('api', {
   tasksSetConfig: (args) => ipcRenderer.invoke('tasks:setConfig', args),
   tasksUnread: (count) => ipcRenderer.send('tasks:unread', { count }),
   tasksList: (panel, workspace, fresh = false) => ipcRenderer.invoke('tasks:list', { panel, workspace, fresh: !!fresh }),
+  tasksExportPath: (panel, workspace) => ipcRenderer.invoke('tasks:exportPath', { panel, workspace }),
   tasksGithubOwners: (tokenKey, workspace) => ipcRenderer.invoke('tasks:githubOwners', { tokenKey, workspace }),
   tasksGithubRepos: (args) => ipcRenderer.invoke('tasks:githubRepos', args),
   tasksBacklogProjects: (args) => ipcRenderer.invoke('tasks:backlogProjects', args),
