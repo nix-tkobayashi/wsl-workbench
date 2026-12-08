@@ -193,3 +193,19 @@ test('watchSections splits a Backlog list into my tasks and the issues only watc
   assert.deepEqual(view.watchSections([]), []);
   assert.deepEqual(view.watchSections(null), []);
 });
+
+test('nextSeen: a task marked unread again is unread until marked read, across refreshes and updates', () => {
+  const v1 = [{ id: 'a', updated: '1' }, { id: 'b', updated: '1' }, { id: 's' }];
+  const seen = view.nextSeen({ a: '1', b: '1', s: '' }, v1, [], ['a', 's', 'nope']);
+  assert.deepEqual(seen, { b: '1' });
+  assert.deepEqual(view.unreadIds(seen, v1), ['a', 's']);
+  assert.deepEqual(view.unreadIds(view.nextSeen(seen, v1), v1), ['a', 's'], 'a refresh keeps them unread');
+  const v2 = [{ id: 'a', updated: '2' }, { id: 'b', updated: '1' }, { id: 's' }];
+  assert.deepEqual(view.unreadIds(view.nextSeen(seen, v2), v2), ['a', 's']);
+  assert.deepEqual(view.unreadIds(view.nextSeen(seen, v2, ['a']), v2), ['s']);
+  assert.deepEqual(view.unreadIds(view.nextSeen(seen, v2, 'all'), v2), []);
+  // Without a record yet (the first list): the rest is the starting point, the marked one unread.
+  assert.deepEqual(view.nextSeen(null, v1, [], ['b']), { a: '1', s: '' });
+  // Marked unread wins over marked read in the same step.
+  assert.deepEqual(view.nextSeen({ a: '1' }, v1, 'all', ['a']), { b: '1', s: '' });
+});

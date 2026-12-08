@@ -19,6 +19,9 @@ const BACKLOG_CLOSED_STATUS_ID = 4;    // Backlog's built-in "Closed" (完了) s
 const BACKLOG_DEFAULT_OPEN_STATUSES = [1, 2, 3];
 const GITLAB_PAGES_MAX = 5;            // × 100 per list (issues, MRs assigned, MRs to review)
 const GITLAB_DEFAULT_HOST = 'gitlab.com';
+const GITLAB_REVIEW_LOOKUPS_MAX = 50;  // merge requests whose review state is asked for, per list
+// A reviewer's states that mean "my review is in": the merge request waits for its author.
+const GITLAB_REVIEWED_STATES = ['reviewed', 'requested_changes', 'approved'];
 const REPOS_MAX = 200; // the settings dialog refuses more, so nothing checked is dropped silently
 
 const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
@@ -34,7 +37,13 @@ function normalizeGithub(raw) {
   if (!raw || typeof raw !== 'object' || !isValidKey(raw.tokenKey)) return null;
   const repos = [...new Set((Array.isArray(raw.repos) ? raw.repos : []).filter((r) => typeof r === 'string' && REPO_RE.test(r)))];
   if (repos.length > REPOS_MAX) return null;
-  return { tokenKey: raw.tokenKey, repos };
+  // Issues and draft pull requests are listed too — unless switched off: only then is `issues` /
+  // `drafts` (false) kept. Settings saved before the options existed stay exactly as they were,
+  // and with them the record of read tasks, which belongs to a panel's settings (task-panels.js).
+  const out = { tokenKey: raw.tokenKey, repos };
+  if (raw.issues === false) out.issues = false;
+  if (raw.drafts === false) out.drafts = false;
+  return out;
 }
 
 function normalizeBacklog(raw) {
@@ -68,7 +77,9 @@ function normalizeGitlab(raw) {
   if (raw.host != null && typeof raw.host !== 'string') return null;
   const host = gitlabHost(raw.host || '');
   if (!host) return null;
-  return { tokenKey: raw.tokenKey, host };
+  // Merge requests the user has already reviewed are listed too — unless switched off: only then
+  // is `hideReviewed` (true) kept, so settings saved before the option existed stay as they were.
+  return raw.hideReviewed === true ? { tokenKey: raw.tokenKey, host, hideReviewed: true } : { tokenKey: raw.tokenKey, host };
 }
 
 // A token is about to be sent to a host other than gitlab.com (any host can be typed): whether
@@ -212,15 +223,20 @@ function chunkTerms(terms, budget) {
   return chunks;
 }
 
-// `all`: skip the repo: qualifiers (the fallback described above).
-function githubSearchQueries(repos, { all = false } = {}) {
+// `all`: skip the repo: qualifiers (the fallback described above). `prsOnly`: ask for pull requests
+// only (issues are switched off), so that issues take no room in GitHub's capped results.
+function githubSearchQueries(repos, { all = false, prsOnly = false } = {}) {
   const longestBase = Math.max(...GITHUB_ROLE_QUERIES.map((q) => q.base.length));
   // Several repo: qualifiers are ORed by the search API.
   let chunks = all ? [] : chunkTerms([...repos].sort().map((r) => `repo:${r}`), GITHUB_SEARCH_MAX_QUERY - longestBase);
   if (all || chunks.length > GITHUB_REPO_CHUNKS_MAX) chunks = [[]];
   const out = [];
   for (const chunk of chunks) {
-    for (const { role, base } of GITHUB_ROLE_QUERIES) out.push({ role, q: [base, ...chunk].join(' ') });
+    for (const { role, base } of GITHUB_ROLE_QUERIES) {
+      // No longer than the longest base (the reviewers' query has `is:pr` already).
+      const head = prsOnly && !/(^| )is:pr( |$)/.test(base) ? `${base} is:pr` : base;
+      out.push({ role, q: [head, ...chunk].join(' ') });
+    }
   }
   return out;
 }
@@ -263,14 +279,21 @@ function mergeGithubResults(results, repos) {
 
 // → { items, truncated }: `truncated` when GitHub couldn't return every match (its 1000-result
 // cap, or incomplete_results), so the panel can say the list may be partial.
-async function fetchGithubTasks({ token, repos, fetchImpl = fetch }) {
+// `issues`: false leaves issues out of the list, `drafts`: false draft pull requests (only a real
+// `false` does).
+async function fetchGithubTasks({ token, repos, issues = true, drafts = true, fetchImpl = fetch }) {
   if (!repos.length) return { items: [], truncated: false };
+  const prsOnly = issues === false;
+  let data;
   try {
-    return await runGithubSearch(fetchImpl, githubHeaders(token), repos, githubSearchQueries(repos));
+    data = await runGithubSearch(fetchImpl, githubHeaders(token), repos, githubSearchQueries(repos, { prsOnly }));
   } catch (err) {
     if (!err || err.code !== 'http-422') throw err;
-    return runGithubSearch(fetchImpl, githubHeaders(token), repos, githubSearchQueries(repos, { all: true }));
+    data = await runGithubSearch(fetchImpl, githubHeaders(token), repos, githubSearchQueries(repos, { all: true, prsOnly }));
   }
+  if (issues !== false && drafts !== false) return data;
+  const hidden = (i) => (issues === false && i.kind === 'issue') || (drafts === false && i.kind === 'pr' && i.draft);
+  return { ...data, items: data.items.filter((i) => !hidden(i)) };
 }
 
 async function runGithubSearch(fetchImpl, headers, repos, queries) {
@@ -383,28 +406,59 @@ function gitlabItem(raw, kind, role) {
 }
 
 // One list (issues, or merge requests), newest update first, across pages → { items, truncated }.
-async function gitlabList(fetchImpl, base, token, apiPath, kind, role) {
+// `onItem(item, raw)`: called for every item kept, with what GitLab sent for it.
+async function gitlabList(fetchImpl, base, token, apiPath, kind, role, onItem = null) {
   const items = [];
   for (let page = 1; page <= GITLAB_PAGES_MAX; page++) {
     const data = await gitlabGet(fetchImpl, base, token, `${apiPath}&state=opened&order_by=updated_at&sort=desc&per_page=100&page=${page}`);
     if (!Array.isArray(data)) throw new TaskError('bad-response');
-    for (const raw of data) { const item = gitlabItem(raw, kind, role); if (item) items.push(item); }
+    for (const raw of data) { const item = gitlabItem(raw, kind, role); if (item) { items.push(item); if (onItem) onItem(item, raw); } }
     if (data.length < 100) return { items, truncated: false };
   }
   return { items, truncated: true }; // a full last page: there may be more
 }
 
+// Whether the user's review of a merge request is in (reviewed, changes requested, approved), so
+// that it waits for its author — GitLab keeps a reviewer on the merge request all the same, until
+// the author asks for the review again (the state is "unreviewed" then). Anything not known to
+// mean that — another state, no entry for the user, a merge request that can't be read — is "no":
+// the merge request stays listed.
+async function gitlabReviewDone(fetchImpl, base, token, userId, { projectId, iid }) {
+  let data;
+  try {
+    data = await gitlabGet(fetchImpl, base, token, `/projects/${projectId}/merge_requests/${iid}/reviewers`);
+  } catch (err) {
+    if (err && (err.code === 'not-found' || err.code === 'forbidden')) return false;
+    // Anything passing (rate limit, network, a server error) fails the whole list, as for the lists
+    // themselves: the panel keeps what it showed and says so. Listing the merge request meanwhile
+    // would bring a reviewed one back as new, and drop it again on the next refresh.
+    throw err;
+  }
+  if (!Array.isArray(data)) return false;
+  const mine = data.find((r) => r && r.user && r.user.id === userId);
+  return !!mine && GITLAB_REVIEWED_STATES.includes(mine.state);
+}
+
 // → { items, truncated }: open issues and merge requests assigned to the user, and open merge
 // requests awaiting the user's review, across every project of the host the token can see.
-async function fetchGitlabTasks({ token, host, fetchImpl = fetch }) {
+// `hideReviewed`: leave out the merge requests the user is only a reviewer of and has reviewed
+// (only a real `true` does).
+async function fetchGitlabTasks({ token, host, hideReviewed = false, fetchImpl = fetch }) {
   const base = gitlabBase(host);
   const me = await gitlabGet(fetchImpl, base, token, '/user');
   if (!me || !Number.isSafeInteger(me.id) || me.id <= 0) throw new TaskError('bad-response');
+  const toReview = new Map(); // id → { projectId, iid } of the merge requests to review
   // One request at a time, as for the other providers.
   const lists = [
     await gitlabList(fetchImpl, base, token, '/issues?scope=assigned_to_me', 'issue', 'assignee'),
     await gitlabList(fetchImpl, base, token, '/merge_requests?scope=assigned_to_me', 'mr', 'assignee'),
-    await gitlabList(fetchImpl, base, token, `/merge_requests?scope=all&reviewer_id=${me.id}`, 'mr', 'reviewer')
+    await gitlabList(fetchImpl, base, token, `/merge_requests?scope=all&reviewer_id=${me.id}`, 'mr', 'reviewer', (item, raw) => {
+      // Assigned to the user as well (also when the list of assigned ones was cut short before
+      // reaching it): the user's own task, never left out.
+      const assignees = [...(Array.isArray(raw.assignees) ? raw.assignees : []), raw.assignee];
+      if (assignees.some((a) => a && a.id === me.id)) return;
+      if (Number.isSafeInteger(raw.project_id) && raw.project_id > 0 && Number.isSafeInteger(raw.iid) && raw.iid > 0) toReview.set(item.id, { projectId: raw.project_id, iid: raw.iid });
+    })
   ];
   // One entry per issue / merge request, with every role it matched.
   const byUrl = new Map();
@@ -413,7 +467,18 @@ async function fetchGitlabTasks({ token, host, fetchImpl = fetch }) {
     if (existing) { if (!existing.roles.includes(item.roles[0])) existing.roles.push(item.roles[0]); continue; }
     byUrl.set(item.id, item);
   }
-  return { items: sortByUpdated([...byUrl.values()]), truncated: lists.some((l) => l.truncated) };
+  const items = sortByUpdated([...byUrl.values()]);
+  if (hideReviewed !== true) return { items, truncated: lists.some((l) => l.truncated) };
+  // One request per merge request the user only reviews (one assigned to the user too is the
+  // user's own task), newest first, up to a cap: those beyond it stay listed unasked.
+  const done = new Set();
+  let asked = 0;
+  for (const item of items) {
+    if (item.roles.length !== 1 || item.roles[0] !== 'reviewer' || !toReview.has(item.id)) continue;
+    if (asked++ >= GITLAB_REVIEW_LOOKUPS_MAX) break;
+    if (await gitlabReviewDone(fetchImpl, base, token, me.id, toReview.get(item.id))) done.add(item.id);
+  }
+  return { items: items.filter((i) => !done.has(i.id)), truncated: lists.some((l) => l.truncated) };
 }
 
 // --- Backlog ---
@@ -577,6 +642,7 @@ module.exports = {
   gitlabHost,
   fetchGitlabTasks,
   GITLAB_PAGES_MAX,
+  GITLAB_REVIEW_LOOKUPS_MAX,
   normalizeBacklog,
   normalizeBacklogList,
   normalizeSlack,

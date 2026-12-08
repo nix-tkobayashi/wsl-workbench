@@ -368,6 +368,8 @@ body.resizing iframe { pointer-events:none; }
 .task-item-row:hover { background:var(--hover); }
 .task-item { display:block; flex:1 1 auto; min-width:0; text-align:left; padding:6px 8px; background:transparent; border:0; color:var(--text); cursor:pointer; font:inherit; }
 .task-insert { margin-right:4px; }
+.task-toggle-read { font-size:10px; opacity:0; }
+.task-item-row:hover .task-toggle-read, .task-item-row:focus-within .task-toggle-read { opacity:1; }
 .task-line1 { display:flex; gap:6px; align-items:center; color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; }
 .task-ref { overflow:hidden; text-overflow:ellipsis; }
 .task-mark { flex:0 0 auto; }

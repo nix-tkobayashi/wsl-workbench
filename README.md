@@ -180,12 +180,17 @@ set up the window looks as before. Settings are per workspace.
     fine-grained token does not list it). Listed:
     open issues/PRs in the checked repositories assigned to you (●), and open PRs requesting your
     review (◆).
+    Issues and draft pull requests (v0.55.0): uncheck *List issues* or *List draft pull requests* in the dialog to
+    leave them out of the list (and of its count, its new/updated marks and the list file).
   - GitLab (v0.48.0): a personal access token with the `read_api` scope, and the host — empty for
     gitlab.com, or a self-managed instance's host name (always https; an instance under a path
     such as `example.com/gitlab` is not supported). Listed: open issues and merge requests
     assigned to you (●), and open merge requests you are a reviewer of (◆ — GitLab keeps you as
     reviewer after you approve, so those stay listed), across every project the token can see.
     Saving a host other than gitlab.com asks for confirmation first: the token is sent there.
+    Reviewed merge requests (v0.55.0): check *Hide merge requests I have already reviewed* to leave out those you are
+    only a reviewer of once your review is in (reviewed, changes requested or approved) — they come back when the
+    author requests your review again. This asks GitLab once per merge request to review (the newest 50) on every refresh.
   - Backlog: an API key and the space (`xxx` of `https://xxx.backlog.com` / `.jp`; pasting the URL
     fills both). Listed: open issues (any status but Closed) assigned to you, with status and due date.
     *Projects to show* (v0.47.0) limits the list to the projects you check, out of the space's
@@ -220,6 +225,8 @@ set up the window looks as before. Settings are per workspace.
   is the starting point — nothing is marked. What you have seen is remembered across restarts, so changes made while the app
   was closed show up. Panels now also refresh in the tabs that are not in front. Slack to-dos carry no update time: only new
   ones are marked. An update is whatever the service counts as one, your own comments included.
+  Back to unread (v0.55.0): point at a task and click the ● that appears beside its → to mark it unread again — it stays so
+  until you open it or mark it read (✓ in the same place, for one task without opening it).
 - **Readable from the terminal (v0.52.0)**: each time a panel fetches its list, the same list is written as JSON into the
   workspace's distro, so an agent running in a terminal pane (e.g. Claude Code asked to "look at my GitHub tasks") can read
   what the panel shows: `~/.cache/wsl-workbench/tasks/<folder>-<hash>/<panel>.json` (`github.json`,

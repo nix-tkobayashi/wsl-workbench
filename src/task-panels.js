@@ -31,16 +31,23 @@
     try { localStorage.setItem(seenKey(p), JSON.stringify(rec)); } catch {}
   }
   // After a list arrived, or tasks were marked read (`readIds`, 'all'): what is unread now.
-  function updateUnread(p, readIds = []) {
+  // `unreadIds`: tasks marked unread again.
+  function updateUnread(p, readIds = [], unreadIds = []) {
     const st = p.state;
     if (!config || !st.items) { st.unread = new Set(); return; }
-    const seen = view.nextSeen(readSeen(p), st.items, readIds);
+    const seen = view.nextSeen(readSeen(p), st.items, readIds, unreadIds);
     writeSeen(p, seen);
     st.unread = new Set(view.unreadIds(seen, st.items));
   }
   function markRead(p, readIds) {
     if (!p.state.unread.size) return;
     updateUnread(p, readIds);
+    render(p);
+    reportUnread();
+  }
+  function markUnread(p, id) {
+    if (!p.state.items || p.state.unread.has(id)) return;
+    updateUnread(p, [], [id]);
     render(p);
     reportUnread();
   }
@@ -195,12 +202,18 @@
       (node.querySelector('.task-line1') || node).prepend(dot);
     }
     node.addEventListener('click', () => { window.api.openExternal(item.url); markRead(p, [item.id]); });
+    // Read ⇄ unread by hand (shown while the row is pointed at or holds the focus).
+    const isUnread = p.state.unread.has(item.id);
+    const toggle = el('button', 'task-btn task-toggle-read', isUnread ? '✓' : '●');
+    toggle.dataset.id = item.id;
+    toggle.title = t(isUnread ? 'tasks.markRead' : 'tasks.markUnread');
+    toggle.addEventListener('click', () => { if (isUnread) markRead(p, [item.id]); else markUnread(p, item.id); });
     const insert = el('button', 'task-btn task-insert', '→');
     insert.dataset.id = item.id;
     insert.title = t('tasks.insertUrl');
     insert.disabled = !view.terminalUrl(item.url);
     insert.addEventListener('click', () => insertUrl(item.url));
-    wrap.append(node, insert);
+    wrap.append(node, toggle, insert);
     return wrap;
   }
 
@@ -238,7 +251,7 @@
     // Keep keyboard focus on the same task across a re-render (e.g. the 5-minute refresh).
     const active = list.contains(document.activeElement) ? document.activeElement : null;
     const focused = active ? active.dataset.id : null;
-    const focusedCls = active && active.classList.contains('task-insert') ? '.task-insert' : '.task-item';
+    const focusedCls = active && active.classList.contains('task-insert') ? '.task-insert' : active && active.classList.contains('task-toggle-read') ? '.task-toggle-read' : '.task-item';
     list.textContent = '';
     // A Backlog panel with watched issues: "My tasks" and "Watching", each under its own heading.
     const sections = showsWatching(p) ? view.watchSections(st.items || []) : [{ key: null, items: st.items || [] }];
@@ -558,14 +571,25 @@
 
     const ownerRow = el('div', 'task-row');
     ownerRow.append(ownerSel, ownerList);
-    modalBody.append(field(t('tasks.owner'), ownerRow), field(t('tasks.repos'), search), list, countEl);
+    // Issues and draft pull requests are listed too unless these are unchecked.
+    const check = (key, name) => {
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = !current || current[key] !== false;
+      const label = el('label', 'task-check');
+      label.append(box, el('span', null, t(name)));
+      return { box, label };
+    };
+    const issues = check('issues', 'tasks.githubIssues');
+    const drafts = check('drafts', 'tasks.githubDrafts');
+    modalBody.append(field(t('tasks.owner'), ownerRow), field(t('tasks.repos'), search), list, countEl, issues.label, drafts.label);
     updateCount();
     loadOwners();
 
     return () => {
       if (!checked.size) return { error: t('tasks.err.repos') };
       if (checked.size > view.REPOS_MAX) return { error: t('tasks.err.tooManyRepos').replace('{max}', String(view.REPOS_MAX)) };
-      return { value: { tokenKey: tokenSel.value, repos: [...checked] } };
+      return { value: { tokenKey: tokenSel.value, repos: [...checked], issues: issues.box.checked, drafts: drafts.box.checked } };
     };
   }
 
@@ -579,12 +603,18 @@
     host.value = current && current.host !== 'gitlab.com' ? current.host : '';
     const tidy = () => host.value.trim().toLowerCase().replace(/^https:\/\//, '').replace(/\/.*$/, '');
     host.addEventListener('change', () => { if (tidy()) host.value = tidy(); });
-    modalBody.append(field(t('tasks.gitlabHost'), host, t('tasks.gitlabHostHint')));
+    // Merge requests already reviewed (waiting for their author) are left out when this is checked.
+    const hide = document.createElement('input');
+    hide.type = 'checkbox';
+    hide.checked = !!current && current.hideReviewed === true;
+    const hideLabel = el('label', 'task-check');
+    hideLabel.append(hide, el('span', null, t('tasks.gitlabHideReviewed')));
+    modalBody.append(field(t('tasks.gitlabHost'), host, t('tasks.gitlabHostHint')), hideLabel);
     return () => {
       const name = tidy();
       // Something typed that leaves no host (`https://`, `/gitlab`) is an error, not gitlab.com.
       if (host.value.trim() && !HOST_RE.test(name)) return { error: t('tasks.err.host') };
-      return { value: { tokenKey: null, host: name } };
+      return { value: { tokenKey: null, host: name, hideReviewed: hide.checked } };
     };
   }
 

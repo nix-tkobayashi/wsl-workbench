@@ -170,13 +170,16 @@
   // The record to keep after a list arrived: only tasks still on it (one that left and comes
   // back is new again), each with the stamp last seen — the current one for a read task, the old
   // one (or none) for an unread task, which stays unread until marked. `readIds`: tasks to mark
-  // read now ('all' = every one).
-  function nextSeen(seen, items, readIds = []) {
+  // read now ('all' = every one). `unreadIds`: tasks to mark unread again — they are dropped from
+  // the record, as if new, and so stay unread until marked read (whatever happens to them meanwhile).
+  function nextSeen(seen, items, readIds = [], unreadIds = []) {
     const first = !isSeenMap(seen);
     const read = readIds === 'all' ? null : new Set(readIds);
+    const unread = new Set(unreadIds);
     const out = []; // entries: an id may be any string ('__proto__' included)
     for (const i of items || []) {
       if (!i || typeof i.id !== 'string') continue;
+      if (unread.has(i.id)) continue;
       const had = !first && Object.prototype.hasOwnProperty.call(seen, i.id);
       if (first || !read || read.has(i.id) || (had && seen[i.id] === taskStamp(i))) out.push([i.id, taskStamp(i)]);
       else if (had) out.push([i.id, seen[i.id]]);
