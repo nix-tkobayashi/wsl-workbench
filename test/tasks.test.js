@@ -584,3 +584,129 @@ test('fetchBacklogTasks pages the watch list, reports more than it fetched, and 
   const odd = fakeFetch(watchRoutes({ not: 'a list' }));
   await assert.rejects(tasks.fetchBacklogTasks({ apiKey: 'k', space: 's', domain: 'com', watching: true, fetchImpl: odd, statusCache: new Map() }), { code: 'bad-response' });
 });
+
+test('normalizeGithub keeps `drafts` only when draft pull requests are switched off', () => {
+  const base = { tokenKey: 'T', repos: ['a/b'] };
+  // Settings saved before the option existed stay as they were (the record of read tasks hangs on them).
+  assert.deepEqual(tasks.normalizeGithub(base), base);
+  assert.deepEqual(tasks.normalizeGithub({ ...base, drafts: true }), base);
+  assert.deepEqual(tasks.normalizeGithub({ ...base, drafts: false }), { ...base, drafts: false });
+  assert.deepEqual(tasks.normalizeGithub({ ...base, drafts: 0 }), base); // only a real `false` switches it off
+  const cfg = tasks.applyConfigChange({ github: base }, 'github', { ...base, drafts: false }).config;
+  assert.deepEqual(cfg.github, { ...base, drafts: false });
+  // The same for issues.
+  assert.deepEqual(tasks.normalizeGithub({ ...base, issues: true }), base);
+  assert.deepEqual(tasks.normalizeGithub({ ...base, issues: 0 }), base);
+  assert.deepEqual(tasks.normalizeGithub({ ...base, issues: false }), { ...base, issues: false });
+  assert.deepEqual(tasks.normalizeGithub({ ...base, drafts: false, issues: false }), { ...base, issues: false, drafts: false });
+});
+
+test('fetchGithubTasks without drafts leaves draft pull requests out, and nothing else', async () => {
+  const hit = (n, extra = {}) => ({ html_url: `https://github.com/o/r/issues/${n}`, number: n, title: `t${n}`,
+    repository_url: 'https://api.github.com/repos/o/r', updated_at: `2026-01-0${n}T00:00:00Z`, ...extra });
+  const routes = () => fakeFetch([
+    { match: (u) => u.includes('assignee%3A%40me'), body: { incomplete_results: true, items: [hit(1), hit(2, { pull_request: {} }), hit(3, { pull_request: {}, draft: true }), hit(4, { draft: true })] } },
+    { match: (u) => u.includes('user-review-requested%3A%40me'), body: { items: [hit(3, { pull_request: {}, draft: true }), hit(5, { pull_request: {}, draft: true })] } }
+  ]);
+  const run = (drafts, issues) => tasks.fetchGithubTasks({ token: 't', repos: ['o/r'], drafts, issues, fetchImpl: routes() });
+  // Without issues: pull requests only, drafts included; without both: PRs that are no drafts.
+  assert.deepEqual((await run(true, false)).items.map((i) => i.ref), ['o/r#5', 'o/r#3', 'o/r#2']);
+  assert.deepEqual(await run(false, false), { items: (await run(true)).items.filter((i) => i.ref === 'o/r#2'), truncated: true });
+  for (const issues of [true, undefined, 0, 'no']) assert.equal((await run(true, issues)).items.length, 5);
+  const off = await run(false);
+  assert.deepEqual(off.items.map((i) => i.ref), ['o/r#4', 'o/r#2', 'o/r#1']); // #4: an issue is never a draft PR
+  assert.equal(off.truncated, true); // what the search said stays
+  for (const drafts of [true, undefined, 0, 'no']) {
+    assert.deepEqual((await run(drafts)).items.map((i) => i.ref), ['o/r#5', 'o/r#4', 'o/r#3', 'o/r#2', 'o/r#1']);
+  }
+});
+
+test('githubSearchQueries with prsOnly asks every query for pull requests only, within the same length', () => {
+  const fits = Array.from({ length: 6 }, (_, i) => `org/repository-${i}`);
+  for (const opts of [{ prsOnly: true }, { prsOnly: true, all: true }]) {
+    const qs = tasks.githubSearchQueries(fits, opts);
+    for (const { q } of qs) {
+      assert.equal(q.match(/(^| )is:pr( |$)/g).length, 1, q);
+      assert.ok(q.length <= tasks.GITHUB_SEARCH_MAX_QUERY);
+    }
+    assert.equal(qs.length, tasks.githubSearchQueries(fits, { ...opts, prsOnly: false }).length);
+  }
+  assert.ok(!tasks.githubSearchQueries(fits).find((x) => x.role === 'assignee').q.includes('is:pr'));
+});
+
+test('fetchGithubTasks without issues searches pull requests only, also in the fallback without repos', async () => {
+  const f = fakeFetch([
+    { match: (u) => u.includes('repo%3A'), status: 422 },
+    { match: 'api.github.com', body: { items: [] } }
+  ]);
+  await tasks.fetchGithubTasks({ token: 't', repos: ['o/r'], issues: false, fetchImpl: f });
+  const qs = f.calls.map((c) => new URL(c.url).searchParams.get('q'));
+  assert.ok(qs.length >= 3 && qs.every((q) => / is:pr( |$)/.test(q)), qs.join('\n'));
+  const g = fakeFetch([{ match: 'api.github.com', body: { items: [] } }]);
+  await tasks.fetchGithubTasks({ token: 't', repos: ['o/r'], drafts: false, fetchImpl: g });
+  assert.ok(g.calls.some((c) => !new URL(c.url).searchParams.get('q').includes('is:pr')));
+});
+
+test('normalizeGitlab keeps `hideReviewed` only when reviewed merge requests are switched off', () => {
+  const base = { tokenKey: 'GL', host: 'gitlab.com' };
+  assert.deepEqual(tasks.normalizeGitlab(base), base); // settings saved before the option existed stay as they were
+  assert.deepEqual(tasks.normalizeGitlab({ ...base, hideReviewed: false }), base);
+  assert.deepEqual(tasks.normalizeGitlab({ ...base, hideReviewed: 1 }), base); // only a real `true` switches it on
+  assert.deepEqual(tasks.normalizeGitlab({ ...base, hideReviewed: true }), { ...base, hideReviewed: true });
+  assert.deepEqual(tasks.applyConfigChange({ gitlab: base }, 'gitlab', { ...base, hideReviewed: true }).config.gitlab, { ...base, hideReviewed: true });
+  // The option is no reason to ask about the host again.
+  const own = { tokenKey: 'GL', host: 'gitlab.example.com' };
+  assert.equal(tasks.gitlabNeedsConfirm(own, { ...own, hideReviewed: true }), false);
+});
+
+test('fetchGitlabTasks with hideReviewed leaves out merge requests the user only reviews and has reviewed', async () => {
+  const mr = (iid, over = {}) => glMr({ iid, project_id: 9, web_url: `https://gitlab.example.com/g/p/-/merge_requests/${iid}`, references: { full: `g/p!${iid}` }, updated_at: `2026-11-${String(iid).padStart(2, '0')}T00:00:00Z`, ...over });
+  const state = (s, id = 42) => [{ user: { id: 7 }, state: 'reviewed' }, { user: { id }, state: s }];
+  const routes = () => fakeFetch([
+    { match: '/api/v4/user', body: { id: 42 } },
+    { match: '/api/v4/issues?', body: [glIssue()] },
+    { match: 'merge_requests?scope=assigned_to_me', body: [mr(1)] },
+    { match: 'reviewer_id=42', body: [mr(1), mr(2), mr(3), mr(4), mr(5), mr(6), mr(7), mr(8), mr(9), mr(10), mr(11, { project_id: 'x' }), mr(12, { project_id: 0 }), mr(13, { assignees: [{ id: 5 }, { id: 42 }] }), mr(14, { assignee: { id: 42 }, assignees: null })] },
+    { match: '/merge_requests/2/reviewers', body: state('reviewed') },
+    { match: '/merge_requests/3/reviewers', body: state('requested_changes') },
+    { match: '/merge_requests/4/reviewers', body: state('approved') },
+    { match: '/merge_requests/5/reviewers', body: state('unreviewed') },
+    { match: '/merge_requests/6/reviewers', body: state('review_started') },
+    { match: '/merge_requests/7/reviewers', body: state('something_new') },
+    { match: '/merge_requests/8/reviewers', body: state('reviewed', 43) }, // someone else's review
+    { match: '/merge_requests/9/reviewers', status: 404 },
+    { match: '/merge_requests/10/reviewers', body: { message: 'odd' } }
+  ]);
+  const f = routes();
+  const res = await tasks.fetchGitlabTasks({ token: 't', host: 'gitlab.example.com', hideReviewed: true, fetchImpl: f });
+  // Gone: 2, 3, 4. Kept: 1, 13, 14 (assigned to the user too — never asked), and whatever isn't known to be reviewed.
+  assert.deepEqual(res.items.map((i) => i.ref), ['g/p!14', 'g/p!13', 'g/p!12', 'g/p!11', 'g/p!10', 'g/p!9', 'g/p!8', 'g/p!7', 'g/p!6', 'g/p!5', 'g/p#1', 'g/p!1']);
+  const asked = f.calls.map((c) => c.url).filter((u) => u.includes('/reviewers'));
+  assert.deepEqual(asked, [10, 9, 8, 7, 6, 5, 4, 3, 2].map((n) => `https://gitlab.example.com/api/v4/projects/9/merge_requests/${n}/reviewers`));
+  for (const call of f.calls) assert.equal(call.opts.redirect, 'error');
+  // Off (also for anything but a real `true`): nothing is asked, nothing left out.
+  for (const hideReviewed of [false, undefined, 1, 'yes']) {
+    const g = routes();
+    assert.equal((await tasks.fetchGitlabTasks({ token: 't', host: 'gitlab.example.com', hideReviewed, fetchImpl: g })).items.length, 15);
+    assert.ok(!g.calls.some((c) => c.url.includes('/reviewers')));
+  }
+});
+
+test('fetchGitlabTasks with hideReviewed asks for a capped number of merge requests and passes real errors on', async () => {
+  const many = Array.from({ length: tasks.GITLAB_REVIEW_LOOKUPS_MAX + 5 }, (_, i) => glMr({ iid: i + 1, project_id: 9, references: null, web_url: `https://gitlab.com/g/p/-/merge_requests/${i + 1}`, updated_at: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString() }));
+  const routes = (reviewers) => fakeFetch([
+    { match: '/api/v4/user', body: { id: 42 } },
+    { match: '/api/v4/issues?', body: [] },
+    { match: 'merge_requests?scope=assigned_to_me', body: [] },
+    { match: 'reviewer_id=42', body: many },
+    { match: '/reviewers', ...reviewers }
+  ]);
+  const f = routes({ body: [{ user: { id: 42 }, state: 'reviewed' }] });
+  const res = await tasks.fetchGitlabTasks({ token: 't', host: 'gitlab.com', hideReviewed: true, fetchImpl: f });
+  assert.equal(f.calls.filter((c) => c.url.includes('/reviewers')).length, tasks.GITLAB_REVIEW_LOOKUPS_MAX);
+  assert.deepEqual(res.items.map((i) => i.ref), ['!5', '!4', '!3', '!2', '!1']); // the oldest, unasked, stay
+  await assert.rejects(tasks.fetchGitlabTasks({ token: 't', host: 'gitlab.com', hideReviewed: true, fetchImpl: routes({ status: 401 }) }), { code: 'auth' });
+  await assert.rejects(tasks.fetchGitlabTasks({ token: 't', host: 'gitlab.com', hideReviewed: true, fetchImpl: routes({ status: 429 }) }), { code: 'rate-limit' });
+  const forbidden = await tasks.fetchGitlabTasks({ token: 't', host: 'gitlab.com', hideReviewed: true, fetchImpl: routes({ status: 403 }) });
+  assert.equal(forbidden.items.length, many.length);
+});

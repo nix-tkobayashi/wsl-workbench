@@ -2531,8 +2531,8 @@ ipcMain.handle('tasks:list', (event, { panel, workspace = null, fresh = false } 
   const started = { gen: taskConfigGen.get(`${secretsLib.workspaceId(ws)}/${panel}`) || 0, seq: ++taskFetchSeq };
   return taskResult((async () => {
     const token = taskToken(ws, cfg.tokenKey);
-    const data = await (provider === 'github' ? tasksLib.fetchGithubTasks({ token, repos: cfg.repos })
-      : provider === 'gitlab' ? tasksLib.fetchGitlabTasks({ token, host: cfg.host })
+    const data = await (provider === 'github' ? tasksLib.fetchGithubTasks({ token, repos: cfg.repos, issues: cfg.issues !== false, drafts: cfg.drafts !== false })
+      : provider === 'gitlab' ? tasksLib.fetchGitlabTasks({ token, host: cfg.host, hideReviewed: cfg.hideReviewed === true })
         : provider === 'slack' ? slackTasksLib.fetchSlackTasks({ secret: token, channels: cfg.channels, fresh: fresh === true })
           : tasksLib.fetchBacklogTasks({ apiKey: token, space: cfg.space, domain: cfg.domain, projects: cfg.projects, watching: cfg.watching !== false, fresh: fresh === true }));
     exportTaskList(ws, found, data, started);
