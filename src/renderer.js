@@ -2533,7 +2533,29 @@ async function renderLandingRecent() {
   try { items = await window.api.recentWorkspaces(); } catch { items = []; }
   landingRecentItems = items;
   box.classList.toggle('hidden', !items.length);
+  // Read focus BEFORE the rebuild: removing a focused list button drops focus to <body>, which would
+  // otherwise look idle and pull the cursor into the filter.
+  const focusIsIdle = isLandingFocusIdle();
   renderLandingRecentList();
+  focusLandingRecentFilter(focusIsIdle);
+}
+
+function isLandingFocusIdle() {
+  const active = document.activeElement;
+  return !active || active === document.body || active === document.getElementById('landingRecentFilter');
+}
+
+// Put the cursor in the filter box whenever the landing screen shows its recent list (#154), so the
+// user can start typing without a click. Skipped while a modal is open or another element has focus.
+function focusLandingRecentFilter(focusIsIdle) {
+  const filter = document.getElementById('landingRecentFilter');
+  const ok = window.recentFilter.shouldFocusRecentFilter({
+    hasItems: landingRecentItems.length > 0,
+    landingVisible: !landing.classList.contains('hidden'),
+    modalOpen: !!document.querySelector('.modal:not(.hidden)'),
+    focusIsIdle,
+  });
+  if (ok) filter.focus();
 }
 
 function renderLandingRecentList() {

@@ -325,7 +325,7 @@ The editor is intentionally minimal. Test file editing and drag/drop operations 
 
 - **Single instance**: launching the app again (app icon or a `.wslwb-workspace` file) no longer boots a second full Electron (saving hundreds of MB) — the running instance opens a new window instead.
 - **Session restore**: the app reopens the last workspace on startup, and each workspace remembers which files were open (and which was active).
-- **Recent Workspaces** on the start screen — the last 100, with a filter box on top (type a path fragment; Enter opens the single match).
+- **Recent Workspaces** on the start screen — the last 100, with a filter box on top that already has the cursor, so you can type right away (a path fragment; Enter opens the single match).
 - **Word wrap** toggle in the editor bar. Line numbers stay visible and correctly aligned with wrapped lines.
 - **Undo protection**: reloads after external changes (e.g. the AI CLI editing an open file) and Replace / Replace All are now single undoable edits — Ctrl+Z restores the previous buffer. Preview toggling no longer clears undo history.
 

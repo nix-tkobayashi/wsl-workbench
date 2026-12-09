@@ -34,7 +34,15 @@
     });
   }
 
-  const recentFilter = { workspaceKind, workspaceLabel, recentLabel, filterRecentWorkspaces };
+  // Whether the landing screen should put the cursor in the filter box (#154), so the user can type
+  // right away. Only when the box is actually shown (there are recent entries and the landing screen
+  // is visible), no modal (prompt, secrets, update…) is open, and nothing else already holds focus —
+  // a refresh must not pull the cursor out of a field or button the user is using.
+  function shouldFocusRecentFilter({ hasItems, landingVisible, modalOpen, focusIsIdle } = {}) {
+    return !!(hasItems && landingVisible && !modalOpen && focusIsIdle);
+  }
+
+  const recentFilter = { workspaceKind, workspaceLabel, recentLabel, filterRecentWorkspaces, shouldFocusRecentFilter };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = recentFilter;
   }
