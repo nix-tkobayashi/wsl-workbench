@@ -49,3 +49,14 @@ test('recent-filter.js is IIFE-wrapped and sets window.recentFilter without leak
   assert.equal(typeof sandbox.window.recentFilter.filterRecentWorkspaces, 'function');
   assert.equal(Object.keys(sandbox).sort().join(','), 'window');
 });
+
+test('shouldFocusRecentFilter: focus only when the box is shown, no modal is open and focus is idle (#154)', () => {
+  const { shouldFocusRecentFilter } = require('../src/recent-filter');
+  const base = { hasItems: true, landingVisible: true, modalOpen: false, focusIsIdle: true };
+  assert.equal(shouldFocusRecentFilter(base), true);
+  assert.equal(shouldFocusRecentFilter({ ...base, hasItems: false }), false);
+  assert.equal(shouldFocusRecentFilter({ ...base, landingVisible: false }), false);
+  assert.equal(shouldFocusRecentFilter({ ...base, modalOpen: true }), false);
+  assert.equal(shouldFocusRecentFilter({ ...base, focusIsIdle: false }), false);
+  assert.equal(shouldFocusRecentFilter(), false);
+});
