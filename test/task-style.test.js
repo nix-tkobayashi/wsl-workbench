@@ -53,3 +53,13 @@ test('watched Backlog issues are set apart from my own tasks', () => {
   assert.notEqual(colour(ruleBody('.task-mark.watcher')), colour(ruleBody('.task-mark.assignee')));
   assert.match(ruleBody('.task-item-row.watching'), /box-shadow:\s*inset/);
 });
+
+// Headings fold their group (a <button>): it must not look like a stock button, nor shrink to
+// its text — it spans the panel like the heading it was.
+test('a section heading is a full-width, flat button', () => {
+  const head = ruleBody('.task-section');
+  assert.match(head, /width:\s*100%/);
+  assert.match(head, /border:\s*0/);
+  assert.match(head, /text-align:\s*left/);
+  assert.match(head, /cursor:\s*pointer/);
+});
