@@ -182,6 +182,8 @@ set up the window looks as before. Settings are per workspace.
     review (◆).
     Issues and draft pull requests (v0.55.0): uncheck *List issues* or *List draft pull requests* in the dialog to
     leave them out of the list (and of its count, its new/updated marks and the list file).
+    Pull requests and issues apart (v0.57.0): the list shows *PR* first, then *Issue*, each under a heading with its count
+    (a group with nothing in it has no heading).
   - GitLab (v0.48.0): a personal access token with the `read_api` scope, and the host — empty for
     gitlab.com, or a self-managed instance's host name (always https; an instance under a path
     such as `example.com/gitlab` is not supported). Listed: open issues and merge requests
@@ -200,6 +202,9 @@ set up the window looks as before. Settings are per workspace.
     in view while scrolling. An issue you both watch and are assigned is one of your tasks (● ◎). *Projects to show* applies
     to watched issues as well; uncheck *Also list the issues I watch* in the dialog to list only your own. In the list file
     (below) every Backlog item says which it is: `roles` holds `assignee`, `watcher`, or both.
+    Folding a group (v0.57.0): click a heading (Backlog's *My tasks* / *Watching*, GitHub's *PR* / *Issue*) to fold its
+    rows away (▸) and again to show them (▾); a folded heading shows how many of its tasks are new or updated (● n). Each
+    panel remembers which of its headings are folded.
     Several spaces (v0.45.0): each has its own panel and its own API key. In the dialog, *Space to
     set up* picks the space to edit or *+ Add a space…*; *Remove* drops only that space.
   - Slack To-dos (v0.45.0): your open to-dos (the list formerly called *Later*), soonest due first,

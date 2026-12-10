@@ -153,6 +153,26 @@
       .filter((s) => s.items.length);
   }
 
+  // A GitHub panel's list in two groups: pull requests (drafts included), then issues. A group
+  // without items has no heading, as in watchSections.
+  function kindSections(items) {
+    const list = Array.isArray(items) ? items.filter(Boolean) : [];
+    return [{ key: 'pr', items: list.filter((i) => i.kind === 'pr') }, { key: 'issue', items: list.filter((i) => i.kind !== 'pr') }]
+      .filter((s) => s.items.length);
+  }
+
+  // The headings a panel's user folded (a stored list of section keys), as a clean array:
+  // anything else stored (garbage, an older format) = nothing folded.
+  function collapsedKeys(stored) {
+    return Array.isArray(stored) ? [...new Set(stored.filter((k) => typeof k === 'string' && k))] : [];
+  }
+
+  // `keys` with `key` folded (`fold` true) or unfolded.
+  function setCollapsed(keys, key, fold) {
+    const list = collapsedKeys(keys).filter((k) => k !== key);
+    return fold ? [...list, key] : list;
+  }
+
   // --- New and updated tasks. A panel remembers, per task id, the `updated` stamp the user last
   // saw (`seen`: { id: stamp }); a task is unread when it isn't there (it is new on the list) or
   // its stamp differs (something happened to it). Tasks without a stamp (Slack to-dos) can only
@@ -193,7 +213,7 @@
     return n <= 0 ? '' : n > 99 ? '99+' : String(n);
   }
 
-  const taskView = { watchSections, taskStamp, unreadIds, nextSeen, unreadLabel, BACKLOG_PROJECTS_MAX, filterProjects, SLACK_CHANNELS_MAX, filterChannels, BACKLOG_SPACES_MAX, backlogPanelId, panelList, REPOS_MAX, PANEL_MIN, EDITOR_MIN, PANEL_DEFAULT, clampPanelWidth, fitPanelWidths, filterRepos, isOverdue, timeLabel, terminalUrl };
+  const taskView = { watchSections, kindSections, collapsedKeys, setCollapsed, taskStamp, unreadIds, nextSeen, unreadLabel, BACKLOG_PROJECTS_MAX, filterProjects, SLACK_CHANNELS_MAX, filterChannels, BACKLOG_SPACES_MAX, backlogPanelId, panelList, REPOS_MAX, PANEL_MIN, EDITOR_MIN, PANEL_DEFAULT, clampPanelWidth, fitPanelWidths, filterRepos, isOverdue, timeLabel, terminalUrl };
   if (typeof module !== 'undefined' && module.exports) module.exports = taskView;
   if (typeof window !== 'undefined') window.taskView = taskView;
 })();

@@ -194,6 +194,29 @@ test('watchSections splits a Backlog list into my tasks and the issues only watc
   assert.deepEqual(view.watchSections(null), []);
 });
 
+test('kindSections splits a GitHub list into pull requests (drafts included), then issues', () => {
+  const pr = { id: 'r#1', kind: 'pr' };
+  const draft = { id: 'r#2', kind: 'pr', draft: true };
+  const issue = { id: 'r#3', kind: 'issue' };
+  assert.deepEqual(view.kindSections([issue, pr, null, draft]), [{ key: 'pr', items: [pr, draft] }, { key: 'issue', items: [issue] }]);
+  // A group without items has no heading.
+  assert.deepEqual(view.kindSections([pr]), [{ key: 'pr', items: [pr] }]);
+  assert.deepEqual(view.kindSections([issue]), [{ key: 'issue', items: [issue] }]);
+  assert.deepEqual(view.kindSections([]), []);
+  assert.deepEqual(view.kindSections(undefined), []);
+});
+
+test('collapsedKeys / setCollapsed: folded headings, stored as a clean list of keys', () => {
+  assert.deepEqual(view.collapsedKeys(['pr', 'pr', '', 3, null, 'issue']), ['pr', 'issue']);
+  assert.deepEqual(view.collapsedKeys(null), []);
+  assert.deepEqual(view.collapsedKeys({ pr: true }), [], 'anything but a list = nothing folded');
+  assert.deepEqual(view.setCollapsed([], 'watching', true), ['watching']);
+  assert.deepEqual(view.setCollapsed(['watching'], 'watching', true), ['watching'], 'already folded: stays once');
+  assert.deepEqual(view.setCollapsed(['mine', 'watching'], 'watching', false), ['mine']);
+  assert.deepEqual(view.setCollapsed(['mine'], 'pr', false), ['mine']);
+  assert.deepEqual(view.setCollapsed('garbage', 'pr', true), ['pr']);
+});
+
 test('nextSeen: a task marked unread again is unread until marked read, across refreshes and updates', () => {
   const v1 = [{ id: 'a', updated: '1' }, { id: 'b', updated: '1' }, { id: 's' }];
   const seen = view.nextSeen({ a: '1', b: '1', s: '' }, v1, [], ['a', 's', 'nope']);

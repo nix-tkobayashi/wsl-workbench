@@ -79,6 +79,18 @@
     } catch { return view.PANEL_DEFAULT; }
   }
   function writeWidth(p, w) { try { localStorage.setItem(`taskPaneWidth:${p.id}`, String(w)); } catch {} }
+  // The headings folded in a panel (task-view collapsedKeys), kept per panel across restarts.
+  // Read afresh each time: another workspace view may have folded a heading of the same panel.
+  // A state that couldn't be stored is kept in memory and wins over the stale stored one.
+  const collapsedMemory = new Map();
+  function readCollapsed(p) {
+    if (collapsedMemory.has(p.id)) return collapsedMemory.get(p.id);
+    try { return view.collapsedKeys(JSON.parse(localStorage.getItem(`taskCollapsed:${p.id}`) || 'null')); } catch { return []; }
+  }
+  function writeCollapsed(p, keys) {
+    try { localStorage.setItem(`taskCollapsed:${p.id}`, JSON.stringify(keys)); collapsedMemory.delete(p.id); } catch { collapsedMemory.set(p.id, keys); }
+  }
+
 
   // Show the panels (none set up = just the editor) at their saved widths, fitted so the editor
   // keeps its minimum width.
@@ -248,22 +260,45 @@
     msg.classList.toggle('hidden', !text);
     msg.classList.toggle('error', !!st.error);
     const list = root.querySelector('.task-list');
-    // Keep keyboard focus on the same task across a re-render (e.g. the 5-minute refresh).
+    // Keep keyboard focus on the same task (or heading) across a re-render (e.g. the 5-minute refresh).
     const active = list.contains(document.activeElement) ? document.activeElement : null;
-    const focused = active ? active.dataset.id : null;
+    const focusedSection = active && active.classList.contains('task-section') ? active.dataset.section : null;
+    const focused = active && !focusedSection ? active.dataset.id : null;
     const focusedCls = active && active.classList.contains('task-insert') ? '.task-insert' : active && active.classList.contains('task-toggle-read') ? '.task-toggle-read' : '.task-item';
     list.textContent = '';
-    // A Backlog panel with watched issues: "My tasks" and "Watching", each under its own heading.
-    const sections = showsWatching(p) ? view.watchSections(st.items || []) : [{ key: null, items: st.items || [] }];
+    // A Backlog panel with watched issues: "My tasks" and "Watching"; a GitHub panel: pull requests
+    // and issues — each under its own heading, which folds its rows away and back.
+    const sections = showsWatching(p) ? view.watchSections(st.items || [])
+      : p.provider === 'github' ? view.kindSections(st.items || [])
+      : [{ key: null, items: st.items || [] }];
+    const collapsed = readCollapsed(p);
     for (const section of sections) {
       // Each group in a box of its own, so its heading stays in view only while its rows do.
-      const box = section.key ? list.appendChild(el('div', 'task-group')) : list;
+      const box = section.key ? list.appendChild(el('div', `task-group ${section.key}`)) : list;
+      const folded = !!section.key && collapsed.includes(section.key);
       if (section.key) {
-        const head = el('div', `task-section ${section.key}`);
-        head.append(el('span', `task-mark ${section.key === 'watching' ? 'watcher' : 'assignee'}`, ROLE_MARKS[section.key === 'watching' ? 'watcher' : 'assignee']),
-          el('span', 'task-section-name', t(`tasks.section.${section.key}`)), el('span', 'task-section-count', `(${section.items.length})`));
+        const head = el('button', `task-section ${section.key}`);
+        head.type = 'button';
+        head.dataset.section = section.key;
+        head.setAttribute('aria-expanded', String(!folded));
+        head.title = t(folded ? 'tasks.section.expand' : 'tasks.section.collapse');
+        head.appendChild(el('span', 'task-section-caret', folded ? '▸' : '▾'));
+        const role = section.key === 'watching' ? 'watcher' : section.key === 'mine' ? 'assignee' : null;
+        if (role) head.appendChild(el('span', `task-mark ${role}`, ROLE_MARKS[role]));
+        head.append(el('span', 'task-section-name', t(`tasks.section.${section.key}`)), el('span', 'task-section-count', `(${section.items.length})`));
+        // Folded: its new and updated tasks are out of sight, so the heading says how many.
+        const unread = folded ? section.items.filter((i) => st.unread.has(i.id)).length : 0;
+        if (unread) {
+          const badge = el('span', 'task-section-unread', `● ${unread}`);
+          badge.title = t('tasks.section.unread').replace('{n}', String(unread));
+          head.appendChild(badge);
+        }
+        // What the heading shows flips (another view may have stored otherwise meanwhile).
+        head.addEventListener('click', () => { writeCollapsed(p, view.setCollapsed(readCollapsed(p), section.key, !folded)); render(p); });
         box.appendChild(head);
+        if (focusedSection === section.key) head.focus();
       }
+      if (folded) continue;
       for (const item of section.items) {
         const node = itemRowEl(p, item);
         box.appendChild(node);
