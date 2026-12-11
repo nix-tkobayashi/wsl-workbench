@@ -78,6 +78,12 @@ contextBridge.exposeInMainWorld('api', {
   tasksGithubRepos: (args) => ipcRenderer.invoke('tasks:githubRepos', args),
   tasksBacklogProjects: (args) => ipcRenderer.invoke('tasks:backlogProjects', args),
   tasksSlackChannels: (tokenKey, workspace) => ipcRenderer.invoke('tasks:slackChannels', { tokenKey, workspace }),
+  tasksReminders: (applied, workspace) => ipcRenderer.invoke('tasks:reminders', { applied: !!applied, workspace }),
+  tasksSetReminder: (args) => ipcRenderer.invoke('tasks:setReminder', args),
+  tasksReminderShown: (alertKeys) => ipcRenderer.send('tasks:reminderShown', { alertKeys }),
+  tasksReminderAck: (rearm = []) => ipcRenderer.send('tasks:reminderAck', { rearm }),
+  onTasksRemindersChanged: (cb) => ipcRenderer.on('tasks:remindersChanged', () => cb()),
+  onTasksReminderDue: (cb) => ipcRenderer.on('tasks:reminderDue', (_event, list) => cb(list)),
   onMenuToggleTaskPanels: (cb) => ipcRenderer.on('menu:toggleTaskPanels', () => cb()),
   onMenuTaskSettings: (cb) => {
     ipcRenderer.on('menu:taskSettingsGithub', () => cb('github'));

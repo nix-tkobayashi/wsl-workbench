@@ -171,6 +171,15 @@
       </div>
     </div>
   </div>
+  <div id="taskReminderModal" class="modal hidden">
+    <div class="modal-box task-modal-box task-reminder-box">
+      <div class="modal-message" id="taskReminderTitle"></div>
+      <div id="taskReminderList" class="task-reminder-list"></div>
+      <div class="modal-actions">
+        <button id="taskReminderClose" class="primary" data-i18n="tasks.reminder.close">All in 10 min</button>
+      </div>
+    </div>
+  </div>
   <script src="./i18n.js"></script>
   <script src="./file-types.js"></script>
   <script src="./markdown.js"></script>
@@ -186,6 +195,7 @@
   <script src="../node_modules/@xterm/addon-webgl/lib/addon-webgl.js"></script>
   <script src="../node_modules/mermaid/dist/mermaid.min.js"></script>
   <script src="./task-view.js"></script>
+  <script src="./task-reminders.js"></script>
   <script src="./renderer.js"></script>
   <script src="./task-panels.js"></script>
 </body>
