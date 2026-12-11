@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, clipboard, nativeImage, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, clipboard, nativeImage, safeStorage, Notification, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -425,6 +425,12 @@ function createWorkspaceView(initialWorkspace = defaultWorkspace(), { showLandin
     winId: null
   });
   hardenWebContents(wc);
+  // A reload drops any due reminder dialog it showed (and its registration for new ones).
+  wc.on('did-navigate', () => {
+    const state = viewState.get(wc.id);
+    if (state) state.remindersWs = null;
+    dropReminderPin(wc.id, true);
+  });
   // Views created after the startup update check completed still get the notification (the
   // pre-load webContents.send from checkForUpdatesInBackground is lost if the page isn't ready).
   wc.on('did-finish-load', () => {
@@ -462,6 +468,7 @@ function layoutViews(win) {
 function pushTabsState(win) {
   const ws = windowState.get(win.id);
   if (!ws || win.isDestroyed()) return;
+  syncReminderPins(); // a tab showing a due dialog may have moved to another window, or closed
   const tabs = ws.tabs.map((id) => {
     const state = viewState.get(id);
     const landing = !!(state && state.showLanding);
@@ -2584,6 +2591,197 @@ ipcMain.handle('tasks:githubRepos', (event, { tokenKey, owner, login, workspace 
   const ws = secretsWorkspaceFor(event.sender, workspace);
   if (!ws || !secretsLib.isValidKey(tokenKey)) return { ok: false, error: 'workspace' };
   return taskResult((async () => ({ repos: await tasksLib.fetchGithubRepos({ token: taskToken(ws, tokenKey), owner, login }) }))());
+});
+
+// --- Task reminders: a time set on a task; when it comes, the window of that workspace comes to
+// the front (kept on top until the reminder is dealt with) and its view shows what is due. ---
+const taskRemindersLib = require('./task-reminders');
+const { randomUUID } = require('crypto');
+const reminderAlerted = new Set(); // alertKeys alerted this session (a restart alerts what is still due)
+const reminderPins = new Map();    // view id showing a due dialog -> the alertKeys it shows
+const reminderSent = new Map();    // alertKey -> when it was sent to a view, until that view shows it
+const readReminders = () => taskRemindersLib.normalize(readSettings().taskReminders);
+
+// The views of a workspace (settings key) whose panels are up (they asked for its reminders),
+// front-most window first and its active tab first.
+function reminderViewsFor(wsKey) {
+  const out = [];
+  for (const winId of windowFocusOrder) {
+    const ws = windowState.get(winId);
+    if (!ws) continue;
+    const ids = [...ws.tabs].sort((a, b) => (b === ws.activeId) - (a === ws.activeId));
+    for (const id of ids) {
+      const state = viewState.get(id);
+      if (!state || !state.workspace || state.view.webContents.isDestroyed() || state.view.webContents.isCrashed()) continue;
+      const key = tasksSettingsKey(state.workspace);
+      if (key === wsKey && state.remindersWs === key) out.push({ id, state });
+    }
+  }
+  return out;
+}
+
+function sendRemindersChanged(wsKey) {
+  for (const state of viewState.values()) {
+    if (state.workspace && tasksSettingsKey(state.workspace) === wsKey && !state.view.webContents.isDestroyed()) state.view.webContents.send('tasks:remindersChanged');
+  }
+}
+
+// The view no longer shows a due dialog; `rearm`: what it showed alerts again.
+function dropReminderPin(viewId, rearm = false) {
+  const keys = reminderPins.get(viewId);
+  if (!keys) return;
+  reminderPins.delete(viewId);
+  if (rearm) for (const k of keys) reminderAlerted.delete(k);
+  syncReminderPins();
+}
+
+// A window stays on top while one of its tabs shows a due dialog (tabs closed or moved meanwhile
+// are accounted for on every check).
+function syncReminderPins() {
+  // A view gone, or whose page crashed, no longer shows its dialog.
+  // Its tab closed or its page crashed before the user acted: what it showed alerts again.
+  for (const [id, keys] of [...reminderPins]) {
+    const state = viewState.get(id);
+    const wc = state && state.view.webContents;
+    if (wc && !wc.isDestroyed() && !wc.isCrashed()) continue;
+    reminderPins.delete(id);
+    for (const k of keys) reminderAlerted.delete(k);
+  }
+  for (const win of BrowserWindow.getAllWindows()) {
+    const ws = windowState.get(win.id);
+    if (!ws || win.isDestroyed()) continue;
+    // Only while that tab is in front: the dialog (and its Close) are out of sight otherwise.
+    const pinned = reminderPins.has(ws.activeId);
+    if (win.isAlwaysOnTop() !== pinned) win.setAlwaysOnTop(pinned);
+    if (!pinned) win.flashFrame(false);
+  }
+}
+
+function checkReminders() {
+  syncReminderPins();
+  const list = readReminders();
+  const now = Date.now();
+  // Sent and not answered within a minute (the view went away, or couldn't show it): send again.
+  for (const [k, at] of [...reminderSent]) if (now - at > 60 * 1000) reminderSent.delete(k);
+  const skip = new Set([...reminderAlerted, ...reminderSent.keys()]);
+  const due = taskRemindersLib.dueToAlert(list, now, skip);
+  for (const wsKey of new Set(due.map((r) => r.ws))) {
+    // No view of that workspace with its panels up: it alerts once there is one. A view already
+    // showing a due dialog gets it; the view raises its window only once it shows the dialog
+    // (tasks:reminderShown).
+    const views = reminderViewsFor(wsKey);
+    const target = views.find((v) => reminderPins.has(v.id)) || views[0];
+    if (!target) continue;
+    // What is newly due; the view adds it to a dialog already open.
+    const items = due.filter((r) => r.ws === wsKey);
+    for (const r of items) reminderSent.set(taskRemindersLib.alertKey(r), now);
+    target.state.view.webContents.send('tasks:reminderDue', items);
+  }
+}
+app.whenReady().then(() => {
+  const timer = setInterval(checkReminders, 15 * 1000);
+  if (timer.unref) timer.unref();
+  powerMonitor.on('resume', checkReminders);
+});
+
+// `applied`: asked as the view's workspace is (re)applied, a reload included — no due dialog is up
+// there then.
+ipcMain.handle('tasks:reminders', (event, { applied = false, workspace = null } = {}) => {
+  const ws = secretsWorkspaceFor(event.sender, workspace);
+  if (!ws) return null; // another workspace than the one asked about: nothing to go by
+  const state = viewState.get(event.sender.id);
+  if (applied === true && state) {
+    state.remindersWs = tasksSettingsKey(ws); // its panels are up: it can show what is due
+    // A dialog it showed is gone with the reload: what it showed unanswered alerts again.
+    dropReminderPin(event.sender.id, true);
+  }
+  setImmediate(checkReminders);
+  return taskRemindersLib.forWorkspace(readReminders(), tasksSettingsKey(ws));
+});
+
+// `at`: epoch ms, or null to remove the task's reminder. `expectRid`: act only while the reminder
+// is still the one shown (a due dialog may be stale: set anew in another view meanwhile).
+ipcMain.handle('tasks:setReminder', (event, { workspace = null, panel, panelTitle, id, title, url, at = null, expectRid } = {}) => {
+  const ws = secretsWorkspaceFor(event.sender, workspace);
+  if (!ws || typeof panel !== 'string' || id == null) return { ok: false, error: 'workspace' };
+  const wsKey = tasksSettingsKey(ws);
+  const list = readReminders();
+  const sameTask = (r) => r.ws === wsKey && r.panel === panel && r.id === String(id);
+  const current = list.find(sameTask);
+  // `expectRid` null: the dialog was opened on a task without a reminder.
+  if (expectRid !== undefined && (current ? current.rid : null) !== expectRid) return { ok: true, stale: true, reminders: taskRemindersLib.forWorkspace(list, wsKey) };
+  if (at != null && !current && list.length >= taskRemindersLib.MAX) return { ok: false, error: 'reminder-full' };
+  const next = taskRemindersLib.setReminder(list, { ws: wsKey, panel, panelTitle, id, title, url, at, rid: randomUUID() });
+  if (at != null && !next.some(sameTask)) return { ok: false, error: 'invalid' };
+  if (!writeSettings({ taskReminders: next })) return { ok: false, error: 'save-failed' };
+  // Set anew (even to a time it had before): it alerts again.
+  const taskPrefix = `${taskRemindersLib.key({ ws: wsKey, panel, id: String(id) })}\n`;
+  for (const k of [...reminderAlerted]) if (k.startsWith(taskPrefix)) reminderAlerted.delete(k);
+  sendRemindersChanged(wsKey);
+  setImmediate(checkReminders); // a time already past alerts now
+  return { ok: true, reminders: taskRemindersLib.forWorkspace(next, wsKey) };
+});
+
+// The view shows the due dialog for these reminders: they count as alerted, and its window comes
+// to the front and stays on top until the dialog is dealt with.
+ipcMain.on('tasks:reminderShown', (event, { alertKeys = [] } = {}) => {
+  const state = viewState.get(event.sender.id);
+  const win = windowForSender(event.sender);
+  if (!state || !win || win.isDestroyed()) return;
+  const asked = (Array.isArray(alertKeys) ? alertKeys : []).filter((k) => typeof k === 'string');
+  for (const k of asked) reminderSent.delete(k);
+  // Only those still set as shown: one removed or snoozed elsewhere meanwhile raises nothing (the
+  // view drops its row on the change it is told about).
+  const current = new Set(readReminders().map((r) => taskRemindersLib.alertKey(r)));
+  // Already up in another view (a retry reached it while this one was stuck): not raised twice.
+  const elsewhere = (k) => [...reminderPins].some(([id, ks]) => id !== event.sender.id && ks.has(k));
+  const keys = asked.filter((k) => current.has(k) && !elsewhere(k));
+  if (!keys.length) return;
+  const fresh = keys.filter((k) => !reminderAlerted.has(k));
+  for (const k of keys) reminderAlerted.add(k);
+  reminderPins.set(event.sender.id, new Set([...(reminderPins.get(event.sender.id) || []), ...keys]));
+  activateTab(win, event.sender.id);
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  syncReminderPins();
+  win.moveTop();
+  win.focus();
+  win.flashFrame(true);
+  if (fresh.length && Notification.isSupported()) {
+    const shown = readReminders().filter((r) => fresh.includes(taskRemindersLib.alertKey(r)));
+    if (!shown.length) return;
+    const n = new Notification({
+      title: tr('tasks.reminder.notifyTitle'),
+      body: shown.length === 1 ? shown[0].title || shown[0].url : tr('tasks.reminder.notifyMany').replace('{n}', String(fresh.length))
+    });
+    // To the tab showing it now, wherever that is (moved to another window, or another tab took it
+    // over); none any more: nothing to bring forward.
+    n.on('click', () => {
+      const viewId = [...reminderPins].find(([, ks]) => fresh.some((k) => ks.has(k)));
+      const state = viewId ? viewState.get(viewId[0]) : null;
+      const w = state && state.winId != null ? BrowserWindow.fromId(state.winId) : null;
+      if (!w || w.isDestroyed()) return;
+      activateTab(w, viewId[0]);
+      if (w.isMinimized()) w.restore();
+      w.focus();
+    });
+    n.show();
+  }
+});
+
+// The due dialog was dealt with or closed: its window stops staying on top (unless another tab
+// of it still shows one). `rearm`: the alertKeys of rows it closed unanswered because its
+// workspace changed — they alert again.
+ipcMain.on('tasks:reminderAck', (event, { rearm = [] } = {}) => {
+  if (Array.isArray(rearm)) for (const k of rearm) if (typeof k === 'string') reminderAlerted.delete(k);
+  reminderPins.delete(event.sender.id);
+  // Another tab of this window still shows a due dialog (one that came after switched away from
+  // it): bring it back to the front.
+  const win = windowForSender(event.sender);
+  const ws = win && !win.isDestroyed() ? windowState.get(win.id) : null;
+  const waiting = ws && ws.activeId === event.sender.id ? ws.tabs.find((id) => reminderPins.has(id)) : null;
+  if (waiting != null) activateTab(win, waiting);
+  syncReminderPins();
 });
 
 ipcMain.on('secrets:terminalMenu', (event, { x = 0, y = 0 } = {}) => {

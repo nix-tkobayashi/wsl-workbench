@@ -232,6 +232,14 @@ set up the window looks as before. Settings are per workspace.
   ones are marked. An update is whatever the service counts as one, your own comments included.
   Back to unread (v0.55.0): point at a task and click the ● that appears beside its → to mark it unread again — it stays so
   until you open it or mark it read (✓ in the same place, for one task without opening it).
+- **Reminders (v0.58.0)**: point at a task and click ⏰ to be reminded of it at a time — *In 1 hour*, *In 3 hours*, *Today
+  17:00*, *Tomorrow 9:00*, or a date and time of your own; click it again to change or remove it. A task with a reminder keeps
+  its ⏰ in view with the time (today) or the date, red once it is due. When the time comes, the workspace's tab is brought to
+  the front, its window is restored and kept on top until you deal with the reminder, and a Windows notification shows too.
+  The reminder dialog offers *Open* (opens the task and clears the reminder), *10 min later*, *1 hour later* and *Done*; *All
+  in 10 min* (or Escape) snoozes whatever is left. Reminders are kept per workspace across restarts; one whose time passed
+  while the app was closed (or while no window of its workspace was open) comes up once it is. One for a task that has left
+  the list still comes up, with the title it had. Nothing reminds you while the app is not running.
 - **Readable from the terminal (v0.52.0)**: each time a panel fetches its list, the same list is written as JSON into the
   workspace's distro, so an agent running in a terminal pane (e.g. Claude Code asked to "look at my GitHub tasks") can read
   what the panel shows: `~/.cache/wsl-workbench/tasks/<folder>-<hash>/<panel>.json` (`github.json`,

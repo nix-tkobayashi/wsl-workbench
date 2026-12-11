@@ -7,6 +7,7 @@
   const REFRESH_MS = 5 * 60 * 1000;
   const HIDDEN_KEY = 'taskPanelsHidden';
   const view = window.taskView;
+  const remindLib = window.taskReminders;
   const row = document.getElementById('editorRow');
   const emptyConfig = () => ({ github: null, gitlab: null, backlog: [], slack: null });
 
@@ -89,6 +90,25 @@
   }
   function writeCollapsed(p, keys) {
     try { localStorage.setItem(`taskCollapsed:${p.id}`, JSON.stringify(keys)); collapsedMemory.delete(p.id); } catch { collapsedMemory.set(p.id, keys); }
+  }
+
+  // This workspace's task reminders (main stores them and says when one is due):
+  // `${panel}\n${id}` -> reminder.
+  let reminders = new Map();
+  let panelsWs = null; // the workspace the panels on screen belong to (set once it is applied)
+  const reminderKey = (panelId, id) => `${panelId}\n${id}`;
+  // `applied`: the workspace was just applied (no due dialog is up).
+  async function loadReminders(applied = false) {
+    // Mid-switch (the new workspace not applied yet): the panels and a due dialog are the old one's.
+    if (!panelsWs || !sameSecretsWs(panelsWs)) return;
+    const myGen = gen;
+    const ws = panelsWs;
+    let list;
+    try { list = await window.api.tasksReminders(applied, ws); } catch { return; }
+    if (myGen !== gen || panelsWs !== ws || !Array.isArray(list)) return;
+    reminders = new Map(list.map((r) => [reminderKey(r.panel, r.id), r]));
+    for (const p of panels.values()) render(p);
+    pruneDue();
   }
 
 
@@ -225,7 +245,17 @@
     insert.title = t('tasks.insertUrl');
     insert.disabled = !view.terminalUrl(item.url);
     insert.addEventListener('click', () => insertUrl(item.url));
-    wrap.append(node, toggle, insert);
+    // ⏰: set, change or remove a reminder; one set stays in view with its time.
+    const reminder = reminders.get(reminderKey(p.id, item.id));
+    const remind = el('button', 'task-btn task-remind', reminder ? `⏰ ${remindLib.shortLabel(reminder.at, new Date())}` : '⏰');
+    remind.dataset.id = item.id;
+    if (reminder) {
+      remind.classList.add('set');
+      if (reminder.at <= Date.now()) remind.classList.add('due');
+    }
+    remind.title = reminder ? t('tasks.reminder.change').replace('{time}', new Date(reminder.at).toLocaleString()) : t('tasks.reminder.set');
+    remind.addEventListener('click', () => openReminder(p, item));
+    wrap.append(node, remind, toggle, insert);
     return wrap;
   }
 
@@ -264,7 +294,8 @@
     const active = list.contains(document.activeElement) ? document.activeElement : null;
     const focusedSection = active && active.classList.contains('task-section') ? active.dataset.section : null;
     const focused = active && !focusedSection ? active.dataset.id : null;
-    const focusedCls = active && active.classList.contains('task-insert') ? '.task-insert' : active && active.classList.contains('task-toggle-read') ? '.task-toggle-read' : '.task-item';
+    const focusedCls = active && active.classList.contains('task-insert') ? '.task-insert' : active && active.classList.contains('task-toggle-read') ? '.task-toggle-read'
+      : active && active.classList.contains('task-remind') ? '.task-remind' : '.task-item';
     list.textContent = '';
     // A Backlog panel with watched issues: "My tasks" and "Watching"; a GitHub panel: pull requests
     // and issues — each under its own heading, which folds its rows away and back.
@@ -412,8 +443,13 @@
   async function applyWorkspace() {
     const myGen = ++gen;
     if (closeDialog) closeDialog();
+    reminders = new Map();
+    panelsWs = null;
+    closeDue(true);
     applyConfig(emptyConfig());
     if (!config) return;
+    panelsWs = secretsWs();
+    loadReminders(true);
     let res;
     try { res = await window.api.tasksGetConfig(); } catch { return; }
     if (myGen !== gen || !res) return;
@@ -842,13 +878,15 @@
   let settingsSeq = 0; // only the latest open request builds the dialog
   // `target` (Backlog): the panel id of the space to edit, or NEW_SPACE to add one. From the menu
   // (no target) the dialog opens on the first space, or on a new one when there is none.
+  // Nothing opens under a due reminder dialog: it would take the keyboard away from it.
+  const dueOpen = () => !document.getElementById('taskReminderModal').classList.contains('hidden');
   async function openSettings(provider, target = null) {
-    if (!config || !PROVIDERS.includes(provider)) return;
+    if (!config || !PROVIDERS.includes(provider) || dueOpen()) return;
     const my = ++settingsSeq;
     const ws = secretsWs();
     let res;
     try { res = await window.api.tasksGetConfig(); } catch { return; }
-    if (my !== settingsSeq || !res || !sameSecretsWs(ws)) return;
+    if (my !== settingsSeq || !res || !sameSecretsWs(ws) || dueOpen()) return;
     if (closeDialog) closeDialog(); // one dialog at a time (its Escape handler goes with it)
     const cfg = res.config || emptyConfig();
     const keys = res.secretKeys || [];
@@ -937,7 +975,213 @@
     (focusFirst || tokenSel).focus();
   }
 
+  // --- Reminders ---
+
+  // Set, change or remove a task's reminder, in the settings dialog's box: quick choices, or a
+  // date and time of one's own.
+  function openReminder(p, item) {
+    // The rows of a workspace being switched away from: nothing to set there now.
+    if (!config || !panelsWs || !sameSecretsWs(panelsWs) || dueOpen()) return;
+    if (closeDialog) closeDialog();
+    const ws = panelsWs;
+    const current = reminders.get(reminderKey(p.id, item.id));
+    modalTitle.textContent = t('tasks.reminder.title');
+    modalBody.textContent = '';
+    modalError.textContent = '';
+    clearBtn.classList.toggle('hidden', !current);
+    saveBtn.disabled = false;
+    const what = el('div', 'task-reminder-what', [item.ref, item.title || t('tasks.untitled')].filter(Boolean).join(' '));
+    const input = document.createElement('input');
+    input.type = 'datetime-local';
+    input.className = 'task-reminder-input';
+    input.value = remindLib.toLocalInput(current ? current.at : remindLib.presets(new Date())[0].at);
+    const quick = el('div', 'task-reminder-presets');
+    for (const pr of remindLib.presets(new Date())) {
+      const b = el('button', 'task-reminder-preset', t(`tasks.reminder.preset.${pr.key}`));
+      b.type = 'button';
+      b.title = new Date(pr.at).toLocaleString();
+      // Worked out on the click: the dialog may have been open a while ("today 17:00" may be gone).
+      b.addEventListener('click', () => {
+        const now = remindLib.presets(new Date()).find((x) => x.key === pr.key);
+        if (!now) { modalError.textContent = t('tasks.reminder.badTime'); return; }
+        input.value = remindLib.toLocalInput(now.at);
+        save(now.at);
+      });
+      quick.appendChild(b);
+    }
+    modalBody.append(what, quick, field(t('tasks.reminder.when'), input));
+
+    const close = () => {
+      modal.classList.add('hidden');
+      modal.removeEventListener('keydown', onKey);
+      modalBody.textContent = '';
+      if (closeDialog === close) closeDialog = null;
+    };
+    const onKey = (event) => {
+      if (event.key === 'Escape') { event.preventDefault(); close(); }
+      else if (event.key === 'Enter' && event.target === input) { event.preventDefault(); saveBtn.click(); }
+    };
+    closeDialog = close;
+    let busy = false; // one change at a time (Save, a quick choice and Remove all save)
+    const save = async (at) => {
+      if (busy) return;
+      busy = true;
+      saveBtn.disabled = true;
+      let out;
+      try {
+        out = await window.api.tasksSetReminder({ workspace: ws, panel: p.id, panelTitle: p.title, id: item.id, title: [item.ref, item.title].filter(Boolean).join(' '), url: item.url, at, expectRid: current ? current.rid : null });
+      } catch { out = { ok: false, error: 'network' }; }
+      busy = false;
+      saveBtn.disabled = false;
+      const open = closeDialog === close;
+      if (!out || !out.ok) { if (open) modalError.textContent = errorText((out && out.error) || 'network'); return; }
+      // Changed in another view since this opened: nothing saved, say so.
+      if (out.stale) { if (open) modalError.textContent = t('tasks.reminder.stale'); loadReminders(); return; }
+      if (open) close();
+      // The panels follow through tasks:remindersChanged.
+    };
+    saveBtn.onclick = () => {
+      const at = remindLib.fromLocalInput(input.value);
+      if (at == null) { modalError.textContent = t('tasks.reminder.badTime'); return; }
+      save(at);
+    };
+    clearBtn.onclick = () => save(null);
+    cancelBtn.onclick = close;
+    modal.addEventListener('keydown', onKey);
+    modal.classList.remove('hidden');
+    input.focus();
+  }
+
+  // The reminders that came due (main raised the window and keeps it on top until this closes).
+  const dueModal = document.getElementById('taskReminderModal');
+  const dueTitle = document.getElementById('taskReminderTitle');
+  const dueList = document.getElementById('taskReminderList');
+  const dueClose = document.getElementById('taskReminderClose');
+  let dueRows = new Map(); // row element -> the reminder it shows
+  // `rearm`: closed by a workspace change, not by the user — what it still showed alerts again
+  // (true: every row; a list: those alertKeys).
+  function closeDue(rearm = false) {
+    if (dueModal.classList.contains('hidden')) return;
+    const left = rearm === true ? [...dueRows.values()].map((r) => remindLib.alertKey(r)) : Array.isArray(rearm) ? rearm : [];
+    dueModal.classList.add('hidden');
+    dueList.textContent = '';
+    dueRows = new Map();
+    window.api.tasksReminderAck(left);
+  }
+  // A row dealt with (here or in another view) goes; the last one closes the dialog.
+  // `hadFocus`: the row held the keyboard focus (before its buttons were disabled, say).
+  function dropDueRow(rowEl, hadFocus = rowEl.contains(document.activeElement)) {
+    rowEl.remove();
+    dueRows.delete(rowEl);
+    if (!dueRows.size) { closeDue(); return; }
+    // Keep the keyboard in the dialog (Escape, Tab stay on it).
+    if (hadFocus) (dueList.querySelector('button:not(:disabled)') || dueClose).focus();
+  }
+  // Close = everything still shown comes back in 10 minutes: none is left due and unseen (its task
+  // may have left the list, with no ⏰ to reach it by).
+  // Each row goes once its snooze is saved; one that could not be saved stays, saying so (as do
+  // rows added meanwhile), and the dialog closes with its last row.
+  async function snoozeAllDue() {
+    const ws = panelsWs;
+    const at = Date.now() + 10 * 60 * 1000;
+    const shown = [...dueRows];
+    dueClose.disabled = true;
+    const results = await Promise.all(shown.map(([, r]) => window.api.tasksSetReminder({ workspace: ws, panel: r.panel, panelTitle: r.panelTitle, id: r.id, title: r.title, url: r.url, at, expectRid: r.rid })
+      .catch(() => null)));
+    dueClose.disabled = false;
+    shown.forEach(([rowEl], i) => {
+      if (!dueRows.has(rowEl)) return;
+      const out = results[i];
+      if (out && out.ok) dropDueRow(rowEl);
+      else rowEl.querySelector('.task-reminder-error').textContent = errorText((out && out.error) || 'network');
+    });
+    if (!dueModal.classList.contains('hidden') && !dueModal.contains(document.activeElement)) (dueList.querySelector('button:not(:disabled)') || dueClose).focus();
+  }
+  // After the reminders changed: rows whose reminder was removed or rescheduled elsewhere go.
+  function pruneDue() {
+    for (const [rowEl, r] of [...dueRows]) {
+      const now = reminders.get(reminderKey(r.panel, r.id));
+      if (!now || now.rid !== r.rid) dropDueRow(rowEl);
+    }
+  }
+  // `list`: what is newly due — added to the dialog when it is already open.
+  function showDue(list) {
+    const ws = panelsWs;
+    if (!config || !ws || !sameSecretsWs(ws) || !Array.isArray(list) || !list.length) return;
+    dueTitle.textContent = t('tasks.reminder.dueTitle');
+    const wasOpen = !dueModal.classList.contains('hidden');
+    if (!wasOpen) { dueList.textContent = ''; dueRows = new Map(); }
+    for (const [rowEl, shown] of [...dueRows]) {
+      if (list.some((r) => r.panel === shown.panel && r.id === shown.id)) { rowEl.remove(); dueRows.delete(rowEl); }
+    }
+    for (const r of list) {
+      const rowEl = el('div', 'task-reminder-row');
+      const text = el('div', 'task-reminder-text');
+      const meta = el('div', 'task-reminder-meta', `${r.panelTitle ? `${r.panelTitle} · ` : ''}⏰ ${new Date(r.at).toLocaleString()}`);
+      const err = el('div', 'task-reminder-error secret-error');
+      text.append(el('div', 'task-reminder-name', r.title || r.url || t('tasks.untitled')), meta, err);
+      const btns = el('div', 'task-reminder-btns');
+      // Only the reminder shown, in the workspace it belongs to; the row goes once that is saved.
+      const act = async (at) => {
+        const hadFocus = rowEl.contains(document.activeElement);
+        for (const b of btns.querySelectorAll('button')) b.disabled = true;
+        let out;
+        try { out = await window.api.tasksSetReminder({ workspace: ws, panel: r.panel, panelTitle: r.panelTitle, id: r.id, title: r.title, url: r.url, at, expectRid: r.rid }); } catch { out = { ok: false, error: 'network' }; }
+        // The row may be gone meanwhile (the dialog rebuilt): the result still counts.
+        if (out && out.ok) { if (dueRows.has(rowEl)) dropDueRow(rowEl, hadFocus); return out; }
+        if (!dueRows.has(rowEl)) return null;
+        for (const b of btns.querySelectorAll('button')) b.disabled = b.dataset.needsUrl === '1' && !r.url;
+        if (hadFocus) (btns.querySelector('button:not(:disabled)') || dueClose).focus();
+        err.textContent = errorText((out && out.error) || 'network');
+        return null;
+      };
+      const button = (label, cls, fn) => { const b = el('button', cls, label); b.type = 'button'; b.addEventListener('click', fn); btns.appendChild(b); return b; };
+      const openBtn = button(t('tasks.reminder.open'), '', async () => {
+        // Opened once the reminder is cleared — not for one rescheduled or removed elsewhere.
+        const out = await act(null);
+        if (out && !out.stale) window.api.openExternal(r.url);
+      });
+      openBtn.dataset.needsUrl = '1';
+      openBtn.disabled = !r.url;
+      button(t('tasks.reminder.snooze10'), '', () => act(Date.now() + 10 * 60 * 1000));
+      button(t('tasks.reminder.snooze60'), '', () => act(Date.now() + 60 * 60 * 1000));
+      button(t('tasks.reminder.done'), 'primary', () => act(null));
+      rowEl.append(text, btns);
+      dueRows.set(rowEl, r);
+      dueList.appendChild(rowEl);
+    }
+    dueModal.classList.remove('hidden');
+    // Focus only a dialog just opened: one already open keeps it where the user had it.
+    const first = !wasOpen || !dueModal.contains(document.activeElement) ? dueList.querySelector('button:not(:disabled)') : null;
+    if (first) first.focus();
+    // Shown: main brings the window to the front and keeps it there until this closes.
+    window.api.tasksReminderShown(list.map((r) => remindLib.alertKey(r)));
+  }
+  // While it is up, the keyboard stays in it (another dialog opening behind it can't take it).
+  document.addEventListener('focusin', (event) => {
+    if (dueModal.classList.contains('hidden') || dueModal.contains(event.target)) return;
+    (dueList.querySelector('button:not(:disabled)') || dueClose).focus();
+  }, true);
+  dueClose.addEventListener('click', snoozeAllDue);
+  // On the document: a click on its text or backdrop leaves the focus on no button at all.
+  document.addEventListener('keydown', (event) => {
+    if (dueModal.classList.contains('hidden')) return;
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!dueClose.disabled) snoozeAllDue(); return; }
+    // Tab stays among the dialog's buttons while it is up.
+    if (event.key !== 'Tab') return;
+    const btns = [...dueModal.querySelectorAll('button:not(:disabled)')];
+    if (!btns.length) return;
+    const i = btns.indexOf(document.activeElement);
+    const next = event.shiftKey ? (i <= 0 ? btns.length - 1 : i - 1) : (i < 0 || i === btns.length - 1 ? 0 : i + 1);
+    event.preventDefault();
+    btns[next].focus();
+  }, true);
+
   function init() {
+    window.api.onTasksRemindersChanged(() => loadReminders());
+    window.api.onTasksReminderDue((list) => showDue(list));
+    // A reminder's time passing turns its ⏰ to "due" without a list refresh.
+    setInterval(() => { if (reminders.size) for (const p of panels.values()) render(p); }, 60 * 1000);
     window.api.onMenuToggleTaskPanels(toggleVisible);
     window.api.onMenuTaskSettings((provider) => openSettings(provider));
     // Re-fit on any change of the editor row's width: window resize, or the tree divider drag.
