@@ -181,3 +181,13 @@ test('remove refuses a symlinked directory instead of deleting through it', { sk
     fs.rmSync(target, { recursive: true, force: true });
   }
 });
+
+test('store: keysWhere matches decrypted values and skips undecryptable ones', () => {
+  let broken = false;
+  const { store } = makeStore({ decrypt: (b) => { const v = fakeCrypto.decrypt(b); if (broken && v === 'bad') throw new Error('x'); return v; } });
+  store.set(WS, { key: 'otp', value: 'otpauth://totp/x?secret=AAAA' });
+  store.set(WS, { key: 'plain', value: 'hello' });
+  store.set(WS, { key: 'bad', value: 'bad' });
+  broken = true;
+  assert.deepEqual([...store.keysWhere(WS, (v) => v.startsWith('otpauth') || v === 'bad')], ['otp']);
+});
