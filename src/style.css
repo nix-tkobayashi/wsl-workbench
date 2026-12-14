@@ -64,6 +64,7 @@ button:disabled { opacity:.45; cursor:not-allowed; }
 .secret-row:hover, .secret-row.revealed { background:var(--hover); }
 .secret-key { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:Consolas, "Cascadia Mono", monospace; font-size:12px; }
 .secret-mask { flex:1 1 auto; min-width:0; overflow:hidden; color:var(--muted); font-size:11px; padding:0 6px; letter-spacing:1px; white-space:nowrap; }
+.secret-mask.secret-otp { flex:1 0 auto; color:#6cb6ff; font-family:Consolas, "Cascadia Mono", monospace; font-size:12px; letter-spacing:0; }
 .secret-btn { flex:0 0 auto; padding:1px 5px; background:transparent; border:0; border-radius:4px; color:var(--muted); font-size:12px; line-height:1.2; cursor:pointer; }
 .secret-btn:hover:not(:disabled) { background:#3a3a3a; color:var(--text); }
 .secret-btn.danger:hover:not(:disabled) { color:#ff7b7b; }

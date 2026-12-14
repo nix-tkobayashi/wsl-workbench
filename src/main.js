@@ -1909,6 +1909,7 @@ ipcMain.on('terminal:close', (event, { id }) => {
 // as the path of a tmpfs copy in WSL. The renderer only ever names a key; the workspace is always
 // the sender view's own, so one view can't reach another workspace's secrets. ---
 const secretsLib = require('./secrets');
+const totp = require('./totp');
 let secretStore = null;
 function getSecretStore() {
   if (!secretStore) {
@@ -2048,7 +2049,9 @@ async function listSecrets(ws) {
   // before, at the same fixed paths, so a path given to a CLI earlier keeps working.
   const share = await syncSecrets(ws);
   await restoreSecretCopies(ws);
-  const items = store.list(ws).map((i) => ({ key: i.key, path: secretPaths.get(secretPathKey(ws, i.key)) || null }));
+  // `otp`: the value is an otpauth://totp URI, so the panel offers its current MFA code (src/totp.js).
+  const otpKeys = store.keysWhere(ws, totp.isOtpauth);
+  const items = store.list(ws).map((i) => ({ key: i.key, path: secretPaths.get(secretPathKey(ws, i.key)) || null, otp: otpKeys.has(i.key) }));
   const { names } = await importableCredentials(ws, items.map((i) => i.key));
   const cfg = readSettings().secretSync || {};
   return {
@@ -2059,6 +2062,17 @@ async function listSecrets(ws) {
     sync: { folder: typeof cfg.folder === 'string' ? cfg.folder : null, hasPassphrase: typeof cfg.passphrase === 'string' }
   };
 }
+
+// The current MFA code of a secret holding an otpauth://totp URI; the URI itself stays in main.
+ipcMain.handle('secrets:otp', (event, { key, workspace = null } = {}) => {
+  const ws = secretsWorkspaceFor(event.sender, workspace);
+  if (!ws || !secretsLib.isValidKey(key)) return { ok: false, error: 'not-found' };
+  let value;
+  try { value = getSecretStore().get(ws, key); } catch { return { ok: false, error: 'decrypt' }; }
+  if (value == null) return { ok: false, error: 'not-found' };
+  const res = totp.totpCode(value);
+  return res ? { ok: true, ...res } : { ok: false, error: 'not-otp' };
+});
 
 ipcMain.handle('secrets:get', (event, { key, workspace = null } = {}) => {
   const ws = secretsWorkspaceFor(event.sender, workspace);

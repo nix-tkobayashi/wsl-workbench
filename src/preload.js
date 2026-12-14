@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('api', {
   // (`workspace`, when given, is the one the action started in — main refuses it after a switch).
   secretsList: () => ipcRenderer.invoke('secrets:list'),
   secretsGet: (key, workspace) => ipcRenderer.invoke('secrets:get', { key, workspace }),
+  secretsOtp: (key, workspace) => ipcRenderer.invoke('secrets:otp', { key, workspace }),
   secretsSet: (args) => ipcRenderer.invoke('secrets:set', args),
   secretsDelete: (key, workspace) => ipcRenderer.invoke('secrets:delete', { key, workspace }),
   secretsInsertPath: (key, workspace) => ipcRenderer.invoke('secrets:insertPath', { key, workspace }),

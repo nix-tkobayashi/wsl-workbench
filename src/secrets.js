@@ -66,6 +66,16 @@ class SecretStore {
     return this.load(ws).items.map((i) => ({ key: i.key, materialized: !!i.materialized }));
   }
 
+  // Keys whose decrypted value satisfies `test` (one read of the store; an entry that can't be
+  // decrypted simply doesn't match).
+  keysWhere(ws, test) {
+    const keys = new Set();
+    for (const i of this.load(ws).items) {
+      try { if (test(this.decrypt(Buffer.from(i.value, 'base64')))) keys.add(i.key); } catch {}
+    }
+    return keys;
+  }
+
   has(ws, key) { return this.load(ws).items.some((i) => i.key === key); }
 
   get(ws, key) {

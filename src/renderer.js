@@ -2893,6 +2893,7 @@ let secretsState = { available: true, items: [], importable: [], share: null, sy
 let secretRevealTimer = null;
 let secretsLoadGen = 0;
 let closeSecretDialog = null; // cancels the open edit dialog (a workspace switch closes it)
+let secretOtpClicks = 0; // only the latest click's reply is used (replies can arrive out of order)
 
 // The workspace a secret action starts in; main refuses the action if the view has switched since.
 function secretsWs() { return config ? { distro: config.distro, wslPath: config.wslPath } : null; }
@@ -2909,11 +2910,12 @@ function setSecretsVisible(on) {
   document.getElementById('secretsToggle').classList.toggle('active', on);
   try { localStorage.setItem(secretsVisibilityKey(), on ? '1' : '0'); } catch {}
   if (on) refreshSecrets();
+  else { secretOtpClicks++; stopSecretOtp(); } // a code still on its way is dropped too
 }
 function toggleSecretsPanel() { setSecretsVisible(secretsPanel.classList.contains('hidden')); }
 
 function secretErrorText(error) {
-  const known = ['remove-failed', 'unavailable', 'invalid-key', 'duplicate', 'too-large', 'decrypt', 'not-found'];
+  const known = ['remove-failed', 'unavailable', 'invalid-key', 'duplicate', 'too-large', 'decrypt', 'not-found', 'not-otp', 'expired'];
   return known.includes(error) ? t(`secrets.error_${error}`) : `${t('secrets.error_failed')} (${error || '?'})`;
 }
 
@@ -2939,17 +2941,103 @@ async function revealSecret(row, key) {
   secretRevealTimer = setTimeout(hideSecretReveal, SECRET_REVEAL_MS);
 }
 
+// MFA code of a secret holding an otpauth://totp URI: the button copies the current code and shows
+// it in the row in place of the mask, with the seconds until it changes, for SECRET_OTP_SHOW_MS.
+// Only the code crosses from main (secrets:otp); the URI stays there.
+const SECRET_OTP_SHOW_MS = 60000;
+let secretOtp = null; // { key, mask, timer, until, expiresAt, code }
+
+function stopSecretOtp() {
+  if (!secretOtp) return;
+  clearInterval(secretOtp.timer);
+  if (secretOtp.mask.isConnected) {
+    secretOtp.mask.textContent = '••••••••';
+    secretOtp.mask.classList.remove('secret-otp');
+    secretOtp.mask.removeAttribute('title');
+  }
+  secretOtp = null;
+}
+
+function formatOtpCode(code) {
+  return code.length === 6 || code.length === 8 ? `${code.slice(0, code.length / 2)} ${code.slice(code.length / 2)}` : code;
+}
+
+// main and this renderer share the PC's clock, so main's expiresAt (epoch ms) is used as is. A code
+// that expired while the reply was on its way (a period boundary in between) is asked for again.
+async function fetchSecretOtp(key, ws) {
+  for (let tries = 0; tries < 3; tries++) {
+    const res = await window.api.secretsOtp(key, ws);
+    if (!res.ok || res.expiresAt > Date.now()) return res;
+  }
+  return { ok: false, error: 'expired' };
+}
+
+function paintSecretOtp() {
+  if (!secretOtp || !secretOtp.mask.isConnected) { stopSecretOtp(); return; }
+  const left = Math.max(0, Math.ceil((secretOtp.expiresAt - Date.now()) / 1000));
+  secretOtp.mask.textContent = `${formatOtpCode(secretOtp.code)}  ${left}s`;
+}
+
+
+// Whether a reply may still show / copy a code: same workspace, panel open, tab in front.
+function secretOtpLive(ws, mask) {
+  return sameSecretsWs(ws) && mask.isConnected && !secretsPanel.classList.contains('hidden') && !document.hidden;
+}
+
+async function showSecretOtp(mask, key) {
+  const ws = secretsWs();
+  const click = ++secretOtpClicks;
+  const res = await fetchSecretOtp(key, ws);
+  if (click !== secretOtpClicks) return;
+  if (!res.ok || !secretOtpLive(ws, mask)) { if (!res.ok) alert(secretErrorText(res.error)); return; }
+  stopSecretOtp();
+  // The user may have switched to another app while the code was on its way: then it is only shown,
+  // not written over whatever they copied there.
+  const copied = document.hasFocus();
+  if (copied) window.api.clipboardWriteText(res.code);
+  const state = { key, mask, code: res.code, expiresAt: res.expiresAt, until: Date.now() + SECRET_OTP_SHOW_MS, timer: null, busy: false };
+  secretOtp = state;
+  mask.classList.add('secret-otp');
+  if (copied) mask.title = t('secrets.otpCopied');
+  state.timer = setInterval(async () => {
+    if (secretOtp !== state) return;
+    // Hidden panel or another workspace in view: stop, so no code is copied unseen.
+    // A tab in the background (document.hidden) stops too: it must not write the shared clipboard.
+    if (Date.now() >= state.until || !secretOtpLive(ws, mask)) { stopSecretOtp(); return; }
+    if (Date.now() >= state.expiresAt && !state.busy) {
+      state.busy = true;
+      const next = await fetchSecretOtp(key, ws).catch(() => ({ ok: false }));
+      state.busy = false;
+      if (secretOtp !== state) return;
+      if (!next.ok || Date.now() >= state.until || !secretOtpLive(ws, mask)) { stopSecretOtp(); return; }
+      // The copied code has expired: replace it on the clipboard, but only if the user hasn't
+      // copied something else since; otherwise the tooltip no longer claims it was copied.
+      let clip = null;
+      try { clip = window.api.clipboardReadText(); } catch {}
+      if (clip === state.code && document.hasFocus()) window.api.clipboardWriteText(next.code);
+      else state.mask.removeAttribute('title');
+      state.code = next.code;
+      state.expiresAt = next.expiresAt;
+    }
+    paintSecretOtp();
+  }, 500);
+  paintSecretOtp();
+}
+
 function secretButton(glyph, titleKey, onClick, extra = '') {
   const b = document.createElement('button');
   b.className = `secret-btn ${extra}`.trim();
   b.textContent = glyph;
   b.title = t(titleKey);
   b.addEventListener('click', (event) => { event.stopPropagation(); onClick(); });
+  // A double click on a button is two clicks on it, not the row's "insert path".
+  b.addEventListener('dblclick', (event) => event.stopPropagation());
   return b;
 }
 
 function renderSecrets() {
   hideSecretReveal();
+  stopSecretOtp();
   secretsList.textContent = '';
   secretsNotice.classList.toggle('hidden', secretsState.available);
   secretsNotice.textContent = secretsState.available ? '' : t('secrets.error_unavailable');
@@ -2974,6 +3062,7 @@ function renderSecrets() {
     mask.className = 'secret-mask';
     mask.textContent = '••••••••';
     row.append(name, mask,
+      ...(item.otp ? [secretButton('🔢', 'secrets.otp', () => showSecretOtp(mask, item.key))] : []),
       secretButton('→', 'secrets.insertPath', () => insertSecret(item.key, 'path')),
       secretButton('👁', 'secrets.reveal', () => revealSecret(row, item.key)),
       secretButton('✎', 'secrets.edit', () => editSecret(item.key)),
@@ -3191,6 +3280,8 @@ function applySecretsForWorkspace() {
   secretsLoadGen++; // a list still in flight for the previous workspace must not land here
   secretsState = { available: true, items: [], importable: [], share: null, sync: {} };
   hideSecretReveal();
+  secretOtpClicks++;
+  stopSecretOtp();
   secretsList.textContent = '';
   const on = readSecretsVisible();
   secretsPanel.classList.toggle('hidden', !on);
