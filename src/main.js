@@ -2131,6 +2131,20 @@ ipcMain.handle('secrets:delete', async (event, { key, workspace = null } = {}) =
   });
 });
 
+// A row dragged to another place in the panel: in front of `beforeKey`, or last when that is null.
+ipcMain.handle('secrets:move', async (event, { key, beforeKey = null, workspace = null } = {}) => {
+  const ws = secretsWorkspaceFor(event.sender, workspace);
+  if (!ws || !secretsLib.isValidKey(key) || (beforeKey !== null && !secretsLib.isValidKey(beforeKey))) return { ok: false, error: 'not-found' };
+  return withSecretLock(ws, () => {
+    try {
+      const keys = getSecretStore().move(ws, key, beforeKey);
+      return keys ? { ok: true, keys } : { ok: false, error: 'not-found' };
+    } catch (e) {
+      return { ok: false, error: e.code || 'write-failed' };
+    }
+  });
+});
+
 // --- Sharing secrets between PCs through a synced folder (src/secret-sync.js) ---
 // settings.json `secretSync`: { folder, passphrase } — the passphrase is kept DPAPI-encrypted.
 // A workspace is shared under a name (kept in its local store); the file `<folder>/<name>.wbsecrets`

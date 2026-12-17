@@ -183,3 +183,21 @@ test('store: a handed-out copy of a key deleted elsewhere stays pending until re
   assert.deepEqual(b.store.pendingRemovals(b.ws), ['aws']);
   assert.equal(b.store.set(b.ws, { key: 'aws', value: 'o', previousKey: 'other' }, T + 7).materialized, true);
 });
+
+test('sync: each PC keeps its own order, keys from elsewhere go last, reordering rewrites nothing', () => {
+  const { file, a, b, run } = setup();
+  for (const key of ['a', 'b', 'c']) a.store.set(a.ws, { key, value: key }, 1);
+  run(a); run(b);
+  const keys = (pc) => pc.store.list(pc.ws).map((i) => i.key);
+  a.store.move(a.ws, 'c', 'a');
+  const raw = fs.readFileSync(file, 'utf8');
+  assert.ok(run(a).ok);
+  assert.equal(fs.readFileSync(file, 'utf8'), raw, 'the order is not part of the shared file');
+  assert.deepEqual(keys(a), ['c', 'a', 'b']);
+  b.store.set(b.ws, { key: '0-new', value: 'n' }, 2);
+  b.store.set(b.ws, { key: 'a', value: 'edited', previousKey: 'a' }, 2);
+  run(b); run(a);
+  assert.deepEqual(keys(a), ['c', 'a', 'b', '0-new']);
+  assert.equal(a.store.get(a.ws, 'a'), 'edited');
+  assert.deepEqual(keys(b), ['a', 'b', 'c', '0-new']);
+});
