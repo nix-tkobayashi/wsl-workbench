@@ -3035,7 +3035,79 @@ function secretButton(glyph, titleKey, onClick, extra = '') {
   return b;
 }
 
+// Drag a row to another place in the list. The row moves at once; main stores the order and answers
+// with the stored one, which is then applied (it may differ if the list changed meanwhile).
+let secretDragKey = null; // only set by a row's own dragstart, so other drags are never accepted here
+let secretMoves = 0; // only the latest move's reply is applied
+
+function secretRows() { return [...secretsList.querySelectorAll('.secret-row')]; }
+
+function clearSecretDropMark() {
+  for (const el of secretRows()) el.classList.remove('drop-before', 'drop-after');
+}
+
+function endSecretDrag() {
+  secretDragKey = null;
+  clearSecretDropMark();
+  for (const el of secretRows()) el.classList.remove('dragging');
+}
+
+// The row the pointer would drop in front of (null = after the last one).
+function secretDropRow(clientY) {
+  return secretRows().find((el) => {
+    const rect = el.getBoundingClientRect();
+    return clientY < rect.top + rect.height / 2;
+  }) || null;
+}
+
+// Rows are moved, not rebuilt, so an MFA code on display stays.
+function applySecretOrder(keys) {
+  const rank = new Map(keys.map((k, n) => [k, n]));
+  const at = (k) => (rank.has(k) ? rank.get(k) : rank.size);
+  secretsState.items = [...secretsState.items].sort((a, b) => at(a.key) - at(b.key));
+  hideSecretReveal();
+  secretsList.append(...secretRows().sort((a, b) => at(a.dataset.key) - at(b.dataset.key)));
+}
+
+async function moveSecret(key, beforeKey) {
+  const current = secretsState.items.map((i) => i.key);
+  const next = window.secretKeys.moveKey(current, key, beforeKey);
+  if (!next || next.every((k, n) => k === current[n])) return;
+  const ws = secretsWs();
+  const move = ++secretMoves;
+  applySecretOrder(next);
+  const res = await window.api.secretsMove(key, beforeKey, ws).catch((e) => ({ ok: false, error: e.message }));
+  if (!sameSecretsWs(ws)) return;
+  if (!res.ok) { alert(secretErrorText(res.error)); refreshSecrets(); return; }
+  if (move === secretMoves) applySecretOrder(res.keys);
+}
+
+function initSecretDrag() {
+  secretsList.addEventListener('dragover', (event) => {
+    if (secretDragKey === null) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    clearSecretDropMark();
+    const row = secretDropRow(event.clientY);
+    if (row) row.classList.add('drop-before');
+    else secretRows().at(-1)?.classList.add('drop-after');
+  });
+  secretsList.addEventListener('dragleave', (event) => {
+    if (!secretsList.contains(event.relatedTarget)) clearSecretDropMark();
+  });
+  secretsList.addEventListener('drop', (event) => {
+    if (secretDragKey === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const key = secretDragKey;
+    const row = secretDropRow(event.clientY);
+    endSecretDrag();
+    moveSecret(key, row ? row.dataset.key : null);
+  });
+}
+
 function renderSecrets() {
+  endSecretDrag(); // the rows are rebuilt: a drag in progress has lost its row
   hideSecretReveal();
   stopSecretOtp();
   secretsList.textContent = '';
@@ -3054,6 +3126,16 @@ function renderSecrets() {
   for (const item of secretsState.items) {
     const row = document.createElement('div');
     row.className = 'secret-row';
+    row.dataset.key = item.key;
+    row.draggable = true;
+    row.addEventListener('dragstart', (event) => {
+      secretDragKey = item.key;
+      // A private type, not text/plain: a drop on an editor or input must not type the key there.
+      event.dataTransfer.setData('application/x-wslwb-secret', item.key);
+      event.dataTransfer.effectAllowed = 'move';
+      row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', endSecretDrag);
     row.title = item.path ? `${item.key}\n${item.path}` : item.key;
     const name = document.createElement('span');
     name.className = 'secret-key';
@@ -3247,6 +3329,7 @@ async function deleteSecret(key) {
 }
 
 function initSecrets() {
+  initSecretDrag();
   document.getElementById('secretsToggle').addEventListener('click', (event) => { event.stopPropagation(); toggleSecretsPanel(); });
   document.getElementById('secretsClose').addEventListener('click', () => setSecretsVisible(false));
   document.getElementById('secretsAdd').addEventListener('click', async () => {
@@ -3282,6 +3365,7 @@ function applySecretsForWorkspace() {
   hideSecretReveal();
   secretOtpClicks++;
   stopSecretOtp();
+  endSecretDrag();
   secretsList.textContent = '';
   const on = readSecretsVisible();
   secretsPanel.classList.toggle('hidden', !on);

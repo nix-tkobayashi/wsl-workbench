@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const secrets = require('../src/secrets');
-const { isValidKey } = require('../src/secret-keys');
+const { isValidKey, moveKey } = require('../src/secret-keys');
 
 // Reversible stand-in for safeStorage, so the tests can check that nothing is stored in plaintext.
 const fakeCrypto = {
@@ -190,4 +190,31 @@ test('store: keysWhere matches decrypted values and skips undecryptable ones', (
   store.set(WS, { key: 'bad', value: 'bad' });
   broken = true;
   assert.deepEqual([...store.keysWhere(WS, (v) => v.startsWith('otpauth') || v === 'bad')], ['otp']);
+});
+
+test('moveKey: in front of another key, to the end, and unknown keys', () => {
+  const keys = ['a', 'b', 'c', 'd'];
+  assert.deepEqual(moveKey(keys, 'd', 'b'), ['a', 'd', 'b', 'c']);
+  assert.deepEqual(moveKey(keys, 'a', 'd'), ['b', 'c', 'a', 'd']);
+  assert.deepEqual(moveKey(keys, 'a', null), ['b', 'c', 'd', 'a']);
+  assert.deepEqual(moveKey(keys, 'b', 'b'), keys);
+  assert.deepEqual(moveKey(keys, 'b', 'c'), keys);
+  assert.equal(moveKey(keys, 'x', 'a'), null);
+  assert.equal(moveKey(keys, 'a', 'x'), null);
+  assert.deepEqual(keys, ['a', 'b', 'c', 'd'], 'the input is not changed');
+});
+
+test('store: move() persists the order and leaves values, flags and timestamps alone', () => {
+  const { store } = makeStore();
+  for (const key of ['a', 'b', 'c']) store.set(WS, { key, value: `v-${key}` }, 5);
+  store.setMaterialized(WS, 'c', true);
+  const before = store.exportPlain(WS).items;
+  assert.deepEqual(store.move(WS, 'c', 'a'), ['c', 'a', 'b']);
+  assert.deepEqual(store.list(WS), [{ key: 'c', materialized: true }, { key: 'a', materialized: false }, { key: 'b', materialized: false }]);
+  assert.deepEqual(store.exportPlain(WS).items, [before[2], before[0], before[1]]);
+  assert.equal(store.move(WS, 'gone', null), null);
+  assert.equal(store.move(WS, 'a', 'gone'), null);
+  store.set(WS, { key: 'a2', value: 'x', previousKey: 'a' });
+  store.set(WS, { key: '0-new', value: 'x' });
+  assert.deepEqual(store.list(WS).map((i) => i.key), ['c', 'a2', 'b', '0-new'], 'a rename keeps its place, a new key goes last');
 });

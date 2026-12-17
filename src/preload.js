@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld('api', {
   secretsOtp: (key, workspace) => ipcRenderer.invoke('secrets:otp', { key, workspace }),
   secretsSet: (args) => ipcRenderer.invoke('secrets:set', args),
   secretsDelete: (key, workspace) => ipcRenderer.invoke('secrets:delete', { key, workspace }),
+  secretsMove: (key, beforeKey, workspace) => ipcRenderer.invoke('secrets:move', { key, beforeKey, workspace }),
   secretsInsertPath: (key, workspace) => ipcRenderer.invoke('secrets:insertPath', { key, workspace }),
   secretsPasteValue: (key, workspace) => ipcRenderer.invoke('secrets:pasteValue', { key, workspace }),
   secretsImport: () => ipcRenderer.invoke('secrets:import'),

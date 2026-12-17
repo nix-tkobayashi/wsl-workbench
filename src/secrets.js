@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const { isValidKey } = require('./secret-keys');
+const { isValidKey, moveKey } = require('./secret-keys');
 
 const MAX_VALUE_BYTES = 1024 * 1024;
 
@@ -133,6 +133,22 @@ class SecretStore {
     return true;
   }
 
+  // Put an entry in front of another one (beforeKey null = last). The order of `items` is the order
+  // shown; it is a local matter, so no timestamp changes and nothing is synced.
+  // Returns the keys in their new order, or null when one of the two no longer exists.
+  move(ws, key, beforeKey = null) {
+    const data = this.load(ws);
+    const before = data.items.map((i) => i.key);
+    const keys = moveKey(before, key, beforeKey);
+    if (!keys) return null;
+    if (keys.some((k, n) => k !== before[n])) {
+      const byKey = new Map(data.items.map((i) => [i.key, i]));
+      data.items = keys.map((k) => byKey.get(k));
+      this.save(ws, data);
+    }
+    return keys;
+  }
+
   // --- Sharing (src/secret-sync.js) ---
 
   shareName(ws) { const s = this.load(ws).share; return s ? s.name : null; }
@@ -154,7 +170,8 @@ class SecretStore {
   }
 
   // Replace the entries with a merge result, keeping each kept key's materialized flag (a local
-  // matter). Returns the keys whose value changed and the keys that were removed.
+  // matter) and this PC's order; keys new here go last. Returns the keys whose value changed and the
+  // keys that were removed.
   applyMerged(ws, merged) {
     const data = this.load(ws);
     const old = this.exportPlain(ws);
@@ -164,7 +181,9 @@ class SecretStore {
     // and must get the new value (not be forgotten with the stale one still readable).
     for (const key of data.pendingRemovals) if (!flags.has(key)) flags.set(key, true);
     const changed = [];
-    data.items = merged.items.map((i) => {
+    const position = new Map(data.items.map((i, n) => [i.key, n]));
+    const rank = (i) => (position.has(i.key) ? position.get(i.key) : position.size);
+    data.items = [...merged.items].sort((x, y) => rank(x) - rank(y)).map((i) => {
       const prev = oldByKey.get(i.key);
       if (prev && prev.value === i.value && (prev.updatedAt || 0) === i.updatedAt) {
         return data.items.find((x) => x.key === i.key);
