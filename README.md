@@ -227,7 +227,7 @@ set up the window looks as before. Settings are per workspace.
   types its URL into the focused terminal pane, without Enter (v0.44.0). ⟳ refreshes; panels also refresh
   every 5 minutes. View → *Task Panels* hides/shows them.
 - **New and updated tasks (v0.52.0)**: a task that is new on a list, or whose last update changed since you last saw it, gets a
-  yellow ● and a bold title; the panel header and the workspace's tab show how many there are. Clicking a task marks it read,
+  yellow ● and a bold title; the panel header and the workspace's tab show how many there are (white on red since v0.60.1). Clicking a task marks it read,
   clicking the number in the header marks the whole panel read. A panel's first list (and the first after its settings change)
   is the starting point — nothing is marked. What you have seen is remembered across restarts, so changes made while the app
   was closed show up. Panels now also refresh in the tabs that are not in front. Slack to-dos carry no update time: only new
