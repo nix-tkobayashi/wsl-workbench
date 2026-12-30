@@ -14,6 +14,10 @@ Lightweight Windows Electron app for working in WSL:
 - Landing screen on startup / New Window to pick a workspace
 - Terminal: right-click to copy (selection) / paste, drag a tree item in to insert its path,
   paste an image with `Ctrl+V` or right-click (Claude Code reads it as `[Image #N]`), and press any key to restart after `exit`
+- **Find in terminal** (`Ctrl+Shift+F`, or 🔍 in the terminal tab strip; v0.61.0): searches the focused pane's output (the
+  last 10,000 lines), newest first — `Enter` goes to the older match, `Shift+Enter` to the newer one, `Esc` closes. All
+  matches are highlighted and counted (up to 1,000). A full-screen program (`less`, `vim`, a CLI in full-screen mode) keeps
+  its own history, so there only what is on the screen can be found
 - Files the text editor can't show (binary, or not UTF-8 — `.xlsx`, `.zip`, ...) open as a
   guidance tab with an **Open Anyway** button that shows the raw bytes read-only
 - Tree auto-refreshes (files created in the terminal appear without a manual refresh)

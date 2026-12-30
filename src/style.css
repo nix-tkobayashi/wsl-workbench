@@ -207,7 +207,7 @@ button:disabled { opacity:.45; cursor:not-allowed; }
 
 /* While a pane resizer drag is active, iframes must not steal pointer events from the drag. */
 body.resizing iframe { pointer-events:none; }
-#terminalPane { min-height:120px; overflow:hidden; display:flex; flex-direction:column; }
+#terminalPane { position:relative; min-height:120px; overflow:hidden; display:flex; flex-direction:column; }
 #terminalPane.drag-over { outline:2px dashed var(--accent); outline-offset:-2px; }
 #terminalTabs { display:flex; align-items:center; height:28px; background:#141414; border-bottom:1px solid var(--border); padding:0 4px; gap:2px; overflow-x:auto; }
 #terminalTabList { display:flex; gap:2px; min-width:0; }
@@ -222,15 +222,20 @@ body.resizing iframe { pointer-events:none; }
 .term-tab-sep { opacity:.55; }
 .term-tab .term-tab-close { width:14px; text-align:center; border-radius:3px; color:var(--muted); }
 .term-tab .term-tab-close:hover { background:#555; color:#fff; }
-#newTerminalBtn, #splitTerminalBtn, #secretsTerminalBtn { background:transparent; border:0; color:var(--muted); font-size:16px; line-height:1; padding:2px 8px; border-radius:4px; cursor:pointer; }
-#newTerminalBtn:hover, #splitTerminalBtn:hover, #secretsTerminalBtn:hover { background:var(--hover); color:var(--text); }
-#secretsTerminalBtn { font-size:12px; padding:3px 6px; }
+#newTerminalBtn, #splitTerminalBtn, #findTerminalBtn, #secretsTerminalBtn { background:transparent; border:0; color:var(--muted); font-size:16px; line-height:1; padding:2px 8px; border-radius:4px; cursor:pointer; }
+#newTerminalBtn:hover, #splitTerminalBtn:hover, #findTerminalBtn:hover, #secretsTerminalBtn:hover { background:var(--hover); color:var(--text); }
+#findTerminalBtn, #secretsTerminalBtn { font-size:12px; padding:3px 6px; }
 /* The tabs and buttons keep their size on a narrow strip (the strip scrolls instead). */
-#terminalTabList, #newTerminalBtn, #splitTerminalBtn { flex-shrink:0; }
+#terminalTabList, #newTerminalBtn, #splitTerminalBtn, #findTerminalBtn { flex-shrink:0; }
 #splitTerminalBtn:disabled { opacity:.4; cursor:default; }
 #splitTerminalBtn:disabled:hover { background:transparent; color:var(--muted); }
 #splitTerminalBtn { font-size:13px; }
 #terminalHost { position:relative; flex:1; min-height:0; }
+/* Find bar (Ctrl+Shift+F), floated over the top-right of the terminal area, clear of the scrollbar. */
+#termFind { position:absolute; top:32px; right:26px; z-index:30; display:flex; align-items:center; gap:4px; max-width:calc(100% - 36px); padding:5px 6px; background:#252526; border:1px solid #454545; border-radius:6px; box-shadow:0 4px 14px rgba(0,0,0,.5); }
+#termFind.hidden { display:none; }
+#termFindInput { width:190px; min-width:60px; background:#1e1e1e; color:var(--text); border:1px solid #3c3c3c; border-radius:4px; padding:4px 6px; font-size:12px; outline:none; }
+#termFindInput:focus { border-color:var(--accent); }
 /* Each tab is a GROUP of 1..N side-by-side panes in a flex row. Inset rather than padding: the
    FitAddon measures the pane hosts and would count padding as usable height, computing one row
    too many (its bottom half then gets clipped by #terminalPane). */

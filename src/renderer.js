@@ -228,6 +228,7 @@ function activateTerminal(groupId) {
     g.tab.classList.toggle('active', on);
   }
   updateSplitButton();
+  syncTermFind();
   setTimeout(() => {
     fitGroupPanes(group);
     const focus = terminals.get(group.activePaneId);
@@ -273,6 +274,7 @@ function setActivePane(group, paneId) {
   group.activePaneId = paneId;
   refreshPaneChrome(group);
   refreshTabSegmentFocus(group);
+  syncTermFind();
 }
 
 // Every PANE has its own name (Cursor-style): custom when set, else localized "Terminal <pane id>".
@@ -355,6 +357,152 @@ function makeTermTab(group) {
   return tab; // segments are rendered by renderTermTab once the first pane exists
 }
 
+// --- Find in terminal (Ctrl+Shift+F) ---
+// One bar for the whole terminal area, always searching the focused pane of the active tab: it
+// follows focus, so with split panes the outlined pane is the one being searched. The search starts
+// at the newest output and goes up, since what you look for in a log is usually the latest one.
+const TERM_FIND_LIMIT = 1000; // matches highlighted and counted at most
+const TERM_FIND_COLORS = { // #RRGGBB only (addon requirement)
+  matchBackground: '#3a4f86', activeMatchBackground: '#9a5300',
+  matchOverviewRuler: '#3a4f86', activeMatchColorOverviewRuler: '#9a5300'
+};
+const termFind = document.getElementById('termFind');
+const termFindInput = document.getElementById('termFindInput');
+const termFindCount = document.getElementById('termFindCount');
+const termFindCaseBtn = document.getElementById('termFindCase');
+let termFindTarget = null; // the pane being searched while the bar is open
+let termFindCase = false;
+
+function showTermFindCount(index, count) {
+  termFindCount.textContent = window.terminalActions.findCountText({
+    query: termFindInput.value, index, count, limit: TERM_FIND_LIMIT, noResults: t('find.noResults')
+  });
+}
+
+function runTermFind(newer = false, noScroll = false) {
+  if (!termFindTarget) return;
+  const { term, search, findSelection } = termFindTarget;
+  const query = termFindInput.value;
+  if (!query) { clearTermFindTarget(); showTermFindCount(-1, 0); return; }
+  const options = { caseSensitive: termFindCase, decorations: TERM_FIND_COLORS, noScroll };
+  const step = () => (newer ? search.findNext(query, options) : search.findPrevious(query, options));
+  if (termFindTarget.findStale) {
+    // The output changed since the last scan: make the addon scan afresh. A line redrawn in place
+    // (progress "51%" -> "52%") does not drop its cached lines; there is no public call for that.
+    search.clearDecorations();
+    search._destroyLinesCache();
+    // A fresh scan stays on the current match, so a step to the next one needs a second search — unless
+    // the current match is gone from the output, when the scan itself has already moved on.
+    const from = !noScroll && findSelection && term.getSelectionPosition();
+    if (from) {
+      step();
+      const at = term.getSelectionPosition();
+      if (!at || at.start.x !== from.start.x || at.start.y !== from.start.y) return;
+    }
+  }
+  step();
+}
+
+// The current match is also the terminal's selection. Drop it with the highlights: a selection left
+// behind would turn the next Ctrl+C into a copy instead of an interrupt.
+function clearTermFindTarget() {
+  if (!termFindTarget || !terminals.has(termFindTarget.id)) return; // closed: already disposed
+  termFindTarget.search.clearDecorations();
+  if (!hasUserSelection(termFindTarget)) termFindTarget.term.clearSelection();
+}
+
+// The find bar's current match is a selection too, but not one the user made: Ctrl+C must still
+// interrupt and a right-click still paste. entry.findSelection is set by each search and dropped when
+// the mouse starts a selection (wireTerminal), so re-selecting the very same text counts as the user's.
+function hasUserSelection(entry) {
+  return entry.term.hasSelection() && !(entry === termFindTarget && entry.findSelection);
+}
+
+// A search the user did not ask for (new output, another pane focused) must not touch text the user has
+// selected or is selecting: a search clears the selection, which also breaks off a drag. It is marked
+// stale instead and caught up here, once the selection is gone.
+let leftMouseDown = false;
+window.addEventListener('mousedown', (event) => { if (event.button === 0) leftMouseDown = true; }, true);
+window.addEventListener('mouseup', (event) => { if (event.button === 0) leftMouseDown = false; }, true);
+window.addEventListener('blur', () => { leftMouseDown = false; });
+window.addEventListener('dragstart', () => { leftMouseDown = false; }, true); // drag & drop ends without a mouseup
+function catchUpTermFind(entry) {
+  // An already pending run is left alone: restarting it would never let it run under steady output.
+  if (!entry.findStale || entry !== termFindTarget || entry.findTimer || !termFindInput.value) return;
+  entry.findTimer = setTimeout(() => {
+    entry.findTimer = 0;
+    if (leftMouseDown) catchUpTermFind(entry);
+    else if (entry.findStale && entry === termFindTarget && !hasUserSelection(entry)) runTermFind(false, true);
+  }, 500); // a scan of a full scrollback takes tens of ms
+}
+
+function openTermFind() {
+  const entry = activeTerminal();
+  if (!entry) return;
+  if (termFindTarget === entry && !hasUserSelection(entry)) { termFindInput.focus(); termFindInput.select(); return; }
+  if (termFindTarget !== entry) clearTermFindTarget();
+  termFindTarget = entry;
+  entry.findSelection = false; // whatever is selected there is the user's
+  entry.findStale = true;
+  const sel = entry.term.getSelection();
+  if (sel && !/[\r\n]/.test(sel)) termFindInput.value = sel;
+  termFind.classList.remove('hidden');
+  termFindInput.focus();
+  termFindInput.select();
+  runTermFind();
+}
+
+function closeTermFind() {
+  clearTermFindTarget();
+  termFindTarget = null;
+  termFind.classList.add('hidden');
+}
+
+// Follow the focused pane. Highlights only, no scrolling: switching panes must not move their view.
+function syncTermFind() {
+  if (!termFindTarget) return;
+  const entry = activeTerminal();
+  if (entry === termFindTarget) return;
+  if (!entry) { closeTermFind(); return; }
+  clearTermFindTarget();
+  termFindTarget = entry;
+  entry.findSelection = false; // whatever is selected there is the user's
+  entry.findStale = true;
+  termFindCount.textContent = '';
+  catchUpTermFind(entry);
+}
+
+function dismissTermFind() {
+  const entry = termFindTarget;
+  closeTermFind();
+  if (entry) entry.term.focus();
+}
+
+// A changed query (or case option) starts over from the newest output, not from the previous match.
+function restartTermFind() {
+  if (termFindTarget) termFindTarget.term.clearSelection();
+  runTermFind();
+}
+termFindInput.addEventListener('input', restartTermFind);
+termFind.addEventListener('keydown', (event) => {
+  if (event.isComposing) return; // Enter / Esc belong to the IME while it is converting
+  if (event.key === 'Escape') { event.preventDefault(); dismissTermFind(); }
+  else if (event.key === 'F3' || (event.key === 'Enter' && event.target === termFindInput)) {
+    event.preventDefault();
+    runTermFind(event.shiftKey);
+  }
+});
+termFindCaseBtn.addEventListener('click', () => {
+  termFindCase = !termFindCase;
+  termFindCaseBtn.classList.toggle('active', termFindCase);
+  restartTermFind();
+  termFindInput.focus();
+});
+document.getElementById('termFindOlder').addEventListener('click', () => { runTermFind(); termFindInput.focus(); });
+document.getElementById('termFindNewer').addEventListener('click', () => { runTermFind(true); termFindInput.focus(); });
+document.getElementById('termFindClose').addEventListener('click', dismissTermFind);
+document.getElementById('findTerminalBtn').addEventListener('click', openTermFind);
+
 // Paste a clipboard image into the terminal by pushing it onto the WSL clipboard as PNG, then sending
 // Ctrl+V so an AI CLI (e.g. Claude Code) reads it and shows [Image #N]. No file is written to the
 // workspace. If WSL lacks wl-copy/xclip (or the Wayland clipboard is unreachable), tell the user.
@@ -401,7 +549,7 @@ function wireTerminal(entry) {
     if (!(event.ctrlKey || event.metaKey)) return true;
     const key = event.key.toLowerCase();
     if (key === 'c') {
-      if (event.shiftKey || term.hasSelection()) {
+      if (event.shiftKey || hasUserSelection(entry)) {
         const sel = term.getSelection();
         if (sel) window.api.clipboardWriteText(sel);
         event.preventDefault();
@@ -421,12 +569,13 @@ function wireTerminal(entry) {
       return false;
     }
     if (key === 's' && !event.shiftKey) return false; // let window Ctrl+S save; no XOFF
+    if (key === 'f' && event.shiftKey) return false; // the window handler opens the terminal find bar
     return true;
   });
   // Right-click copy/paste via mousedown (xterm suppresses contextmenu). Logic in terminal-actions.js.
   let appSelection = false;
   const io = {
-    hasSelection: () => term.hasSelection(),
+    hasSelection: () => hasUserSelection(entry),
     getSelection: () => term.getSelection(),
     clearSelection: () => term.clearSelection(),
     readClipboard: () => window.api.clipboardReadText(),
@@ -460,7 +609,10 @@ function wireTerminal(entry) {
   // observed only, never consumed, so the app still gets every left-button event.
   let leftDown = null;
   entry.host.addEventListener('mousedown', (event) => {
-    if (event.button === 0) leftDown = { x: event.clientX, y: event.clientY };
+    if (event.button !== 0) return;
+    leftDown = { x: event.clientX, y: event.clientY };
+    // xterm selects with the mouse itself unless the app takes it (Shift overrides that).
+    if (!mouseReportingActive() || event.shiftKey) entry.findSelection = false;
   }, true);
   entry.host.addEventListener('mouseup', (event) => {
     if (event.button !== 0 || !leftDown) return;
@@ -541,7 +693,7 @@ function createPane(group, { command = '', cwd = '' } = {}) {
   const id = nextTermId++;
   const host = document.createElement('div');
   host.className = 'term-pane';
-  const entry = { id, groupId: group.id, term: null, fit: null, host, divider: null, exited: false, cwd: null, name: null, remote: false };
+  const entry = { id, groupId: group.id, term: null, fit: null, search: null, findSelection: false, findStale: false, findTimer: 0, host, divider: null, exited: false, cwd: null, name: null, remote: false };
   if (group.paneIds.length > 0) {
     entry.divider = makeTermDivider(group);
     group.container.appendChild(entry.divider);
@@ -553,6 +705,7 @@ function createPane(group, { command = '', cwd = '' } = {}) {
   // linkHandler: OSC 8 hyperlinks (Claude Code, gh) open like plain URLs, without xterm's default
   // "This link could potentially be dangerous" confirm dialog (#123).
   const term = new Terminal({ cursorBlink: true, fontFamily: 'Consolas, monospace', fontSize: 13, minimumContrastRatio: 4.5, scrollback: TERMINAL_SCROLLBACK,
+    allowProposedApi: true, // the search addon's highlights use registerDecoration
     linkHandler: window.terminalActions.osc8LinkHandler((uri) => window.api.openExternal(uri)) });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -568,6 +721,25 @@ function createPane(group, { command = '', cwd = '' } = {}) {
     (err) => console.warn('terminal: WebGL renderer unavailable, using DOM renderer', err));
   entry.term = term;
   entry.fit = fit;
+  entry.search = new SearchAddon.SearchAddon({ highlightLimit: TERM_FIND_LIMIT });
+  term.loadAddon(entry.search);
+  // Re-scanning after new output is catchUpTermFind's job. The addon's own re-scan is turned off (a
+  // private method, hence the pinned addon version): it replaces text the user has selected, never
+  // runs under steady output, and reads outdated lines.
+  entry.search._updateMatches = () => {};
+  const rescan = () => {
+    if (entry !== termFindTarget) return;
+    entry.findStale = true;
+    catchUpTermFind(entry);
+  };
+  term.onWriteParsed(rescan);
+  term.onResize(rescan);
+  term.onSelectionChange(() => catchUpTermFind(entry));
+  entry.search.onDidChangeResults((r) => {
+    entry.findSelection = true;
+    entry.findStale = false;
+    if (entry === termFindTarget) showTermFindCount(r.resultIndex, r.resultCount);
+  });
   // The shell reports its cwd on every prompt via OSC 7 (PROMPT_COMMAND set by the main process);
   // Split Terminal / New Terminal read it so a new shell starts where the user actually is.
   term.parser.registerOscHandler(7, (payload) => {
@@ -597,6 +769,7 @@ function createPane(group, { command = '', cwd = '' } = {}) {
   group.paneIds.push(id);
   group.activePaneId = id;
   renderTermTab(group); // the new pane gets its own tab segment
+  syncTermFind();
   window.api.terminalStart({ id, ...config, command, cwd });
   return entry;
 }
@@ -671,6 +844,7 @@ function closePane(paneId) {
   if (group.activePaneId === paneId) group.activePaneId = group.paneIds[group.paneIds.length - 1];
   refreshPaneChrome(group);
   renderTermTab(group); // drop the closed pane's tab segment
+  syncTermFind();
   setTimeout(() => {
     fitGroupPanes(group);
     const focus = terminals.get(group.activePaneId);
@@ -699,6 +873,7 @@ function closeTerminal(groupId) {
 }
 
 function disposeAllTerminals() {
+  closeTermFind();
   for (const entry of terminals.values()) {
     window.api.terminalClose({ id: entry.id });
     entry.term.dispose();
@@ -1278,6 +1453,11 @@ window.addEventListener('keydown', (event) => {
   const ctrl = event.ctrlKey || event.metaKey;
   if (!ctrl && event.key === 'F3') {
     if (!findWidget.classList.contains('hidden') && editorHasFocusForFind()) { event.preventDefault(); selectFindMatch(findIndex + (event.shiftKey ? -1 : 1)); }
+    return;
+  }
+  if (ctrl && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+    event.preventDefault();
+    if (!document.querySelector('.modal:not(.hidden)')) openTermFind();
     return;
   }
   if (!ctrl || event.shiftKey) return;
