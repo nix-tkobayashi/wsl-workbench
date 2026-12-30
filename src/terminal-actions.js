@@ -91,6 +91,15 @@
     return `cd -- '${cwd.replace(/'/g, "'\\''")}' 2>/dev/null`;
   }
 
+  // The terminal find bar's counter. The search stops collecting at `limit` matches (oldest first), so
+  // at the limit the total is only a lower bound and the current match may be past it (index -1).
+  function findCountText({ query = '', index = -1, count = 0, limit = Infinity, noResults = '' } = {}) {
+    if (!query) return '';
+    if (count <= 0) return noResults;
+    const total = count >= limit ? `${count}+` : String(count);
+    return index >= 0 ? `${index + 1}/${total}` : total;
+  }
+
   // One label segment per pane for a terminal tab (Cursor-style split naming): every pane keeps its
   // own name — custom when set, else "<defaultWord> <pane id>" — and the focused pane is marked
   // only when the tab is actually split (a single-pane mark would just be noise).
@@ -159,7 +168,7 @@
     };
   }
 
-  const terminalActions = { openTerminalLink, osc8LinkHandler, loadWebglRenderer, splitAvailability, terminalRightClick, shouldHandleRightClick, parseOsc52, leftClickSelects, parseOsc7Cwd, shellCdCommand, buildTabSegments };
+  const terminalActions = { openTerminalLink, osc8LinkHandler, loadWebglRenderer, splitAvailability, terminalRightClick, shouldHandleRightClick, parseOsc52, leftClickSelects, parseOsc7Cwd, shellCdCommand, buildTabSegments, findCountText };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = terminalActions;
   }

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { splitAvailability, terminalRightClick, shouldHandleRightClick, parseOsc52, leftClickSelects, parseOsc7Cwd, shellCdCommand, buildTabSegments, loadWebglRenderer } = require('../src/terminal-actions');
+const { splitAvailability, terminalRightClick, shouldHandleRightClick, parseOsc52, leftClickSelects, parseOsc7Cwd, shellCdCommand, buildTabSegments, findCountText, loadWebglRenderer } = require('../src/terminal-actions');
 
 // Build a mock io that records calls and lets the test control selection/clipboard.
 function makeIO({ selection = '', clipboard = '' } = {}) {
@@ -280,4 +280,16 @@ test('osc8LinkHandler activates http(s) links via openExternal and disallows oth
   handler.activate({}, 'https://github.com/RICHKA-Development/player-infra', {});
   handler.activate({}, 'ssh://host', {});
   assert.deepEqual(opened, ['https://github.com/RICHKA-Development/player-infra']);
+});
+
+test('findCountText: position and total, no results, and nothing for an empty query', () => {
+  assert.equal(findCountText({ query: 'a', index: 2, count: 7, limit: 1000, noResults: 'none' }), '3/7');
+  assert.equal(findCountText({ query: 'a', index: -1, count: 0, limit: 1000, noResults: 'none' }), 'none');
+  assert.equal(findCountText({ query: '', index: -1, count: 0, noResults: 'none' }), '');
+  assert.equal(findCountText(), '');
+});
+
+test('findCountText: at the limit the total is a lower bound and the position may be unknown', () => {
+  assert.equal(findCountText({ query: 'a', index: -1, count: 1000, limit: 1000 }), '1000+');
+  assert.equal(findCountText({ query: 'a', index: 4, count: 1000, limit: 1000 }), '5/1000+');
 });

@@ -88,9 +88,18 @@
           <div id="terminalTabList"></div>
           <button id="newTerminalBtn" data-i18n-title="terminal.newTab" title="New Terminal">+</button>
           <button id="splitTerminalBtn" data-i18n-title="terminal.split" title="Split Terminal">◫</button>
+          <button id="findTerminalBtn" data-i18n-title="termFind.open" title="Find in Terminal (Ctrl+Shift+F)">&#x1F50D;</button>
           <button id="secretsTerminalBtn" data-i18n-title="secrets.terminalButton" title="Insert a secret">&#x1F511;</button>
         </div>
         <div id="terminalHost"></div>
+        <div id="termFind" class="hidden">
+          <input id="termFindInput" type="text" spellcheck="false" autocomplete="off" data-i18n-placeholder="termFind.placeholder" placeholder="Find in terminal" />
+          <span id="termFindCount" class="find-count"></span>
+          <button id="termFindCase" class="find-toggle" data-i18n-title="find.caseSensitive" title="Match case">Aa</button>
+          <button id="termFindOlder" class="find-btn" data-i18n-title="termFind.older" title="Older match (Enter)">&#x2191;</button>
+          <button id="termFindNewer" class="find-btn" data-i18n-title="termFind.newer" title="Newer match (Shift+Enter)">&#x2193;</button>
+          <button id="termFindClose" class="find-btn" data-i18n-title="find.close" title="Close (Esc)">&#x2715;</button>
+        </div>
       </section>
     </main>
   </div>
@@ -193,6 +202,7 @@
   <script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
   <script src="../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
   <script src="../node_modules/@xterm/addon-webgl/lib/addon-webgl.js"></script>
+  <script src="../node_modules/@xterm/addon-search/lib/addon-search.js"></script>
   <script src="../node_modules/mermaid/dist/mermaid.min.js"></script>
   <script src="./task-view.js"></script>
   <script src="./task-reminders.js"></script>
